@@ -1,5 +1,5 @@
 // Generated from seed/narayana-jee-advanced-xi.json — the books in the cover photos.
-import type { BookInput } from "./types.js";
+import type { BookInput } from "./model.js";
 
 export const SEED_BOOKS: BookInput[] = [
   {

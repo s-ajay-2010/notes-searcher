@@ -1,13 +1,7 @@
 import { z } from 'zod';
+import { EXAMS } from './model.js';
 
-/** Top-level groupings. CBSE stands alone; JEE is split into Main and Advanced. */
-export const EXAMS = ['CBSE', 'JEE Main', 'JEE Advanced'] as const;
-export type Exam = (typeof EXAMS)[number];
-
-export const EXAM_GROUPS: { label: string; exams: Exam[] }[] = [
-  { label: 'CBSE', exams: ['CBSE'] },
-  { label: 'JEE', exams: ['JEE Main', 'JEE Advanced'] },
-];
+export * from './model.js';
 
 /** Accepts loose spellings people type into JSON files: "jee adv", "JEE-Advanced", "mains", "cbse" … */
 export function normalizeExam(value: unknown): unknown {
@@ -36,7 +30,6 @@ export const bookInputSchema = z.object({
   chapters: z.array(chapterSchema).max(500).default([]),
 });
 
-export type BookInput = z.input<typeof bookInputSchema>;
 export type BookData = z.output<typeof bookInputSchema>;
 
 /** An import file may be `{ "books": [...] }`, a bare array of books, or a single book object. */
@@ -46,44 +39,3 @@ export const importSchema = z.union([
   z.object({ subject: z.unknown() }).loose().transform((o) => [o]),
 ]);
 
-export interface Chapter {
-  id: number;
-  position: number;
-  title: string;
-}
-
-export interface Book {
-  id: number;
-  exam: Exam;
-  subject: string;
-  grade: string;
-  volume: string;
-  title: string;
-  publisher: string;
-  chapters: Chapter[];
-  updatedAt: string;
-}
-
-export interface SearchHit {
-  book: Book;
-  matches: Chapter[];
-  /** True when the book itself (title/subject) matched but no specific chapter did. */
-  bookOnly: boolean;
-}
-
-export interface SearchResponse {
-  query: string;
-  fuzzy: boolean;
-  total: number;
-  results: SearchHit[];
-}
-
-export interface ImportResult {
-  created: number;
-  updated: number;
-  errors: { index: number; message: string }[];
-}
-
-export function defaultTitle(b: Pick<BookData, 'subject' | 'exam' | 'grade' | 'volume'>): string {
-  return [b.subject, '·', b.exam, b.grade, b.volume && `Vol ${b.volume}`].filter(Boolean).join(' ');
-}
