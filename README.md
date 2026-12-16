@@ -1,6 +1,6 @@
 # Notes Searcher
 
-Find which book has the chapter you need. Books are grouped **CBSE** / **JEE (Main, Advanced)** → subject → book,
+Find which book has the chapter you need. Books are grouped **CBSE** / **JEE (Main, Advanced, PYQs)** → subject → book,
 each listing its chapters in order. Seeded with the 13 Narayana JEE Advanced Class XI volumes (Chemistry I–V,
 Physics I–IV, Mathematics I–IV).
 
@@ -40,7 +40,7 @@ npm run dev        # UI on http://localhost:5173, API on :8787, database in .dat
 }
 ```
 
-`exam` (`CBSE`, `JEE Main`, `JEE Advanced` — loose spellings like `jee adv` or `mains` work) and `subject` are
+`exam` (`CBSE`, `JEE Main`, `JEE Advanced`, `JEE PYQs` — loose spellings like `jee adv`, `mains` or `pyq` work) and `subject` are
 required; the rest are optional. A bare array of books or a single book object is accepted too. Re-importing a
 book with the same exam/subject/grade/volume/publisher/title replaces its chapters instead of duplicating it.
 See [`seed/narayana-jee-advanced-xi.json`](seed/narayana-jee-advanced-xi.json) for a full example.

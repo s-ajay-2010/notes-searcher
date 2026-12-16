@@ -1,12 +1,12 @@
 /** Plain types and constants shared by the browser and the server (no runtime dependencies). */
 
-/** Top-level groupings. CBSE stands alone; JEE is split into Main and Advanced. */
-export const EXAMS = ['CBSE', 'JEE Main', 'JEE Advanced'] as const;
+/** Top-level groupings. CBSE stands alone; JEE is split into Main, Advanced and PYQs (previous-year questions). */
+export const EXAMS = ['CBSE', 'JEE Main', 'JEE Advanced', 'JEE PYQs'] as const;
 export type Exam = (typeof EXAMS)[number];
 
 export const EXAM_GROUPS: { label: string; exams: Exam[] }[] = [
   { label: 'CBSE', exams: ['CBSE'] },
-  { label: 'JEE', exams: ['JEE Main', 'JEE Advanced'] },
+  { label: 'JEE', exams: ['JEE Main', 'JEE Advanced', 'JEE PYQs'] },
 ];
 
 /** What a client sends to create/import a book. Chapters may be strings or `{ title }` objects. */

@@ -13,6 +13,7 @@
   --cbse: #0f8a5f;
   --main: #b35a00;
   --adv: #7a3fd1;
+  --pyq: #b8325f;
   --radius: 10px;
   --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 6%);
   color-scheme: light dark;
@@ -39,6 +40,7 @@
     --cbse: #4cc99a;
     --main: #f0a050;
     --adv: #b894ff;
+    --pyq: #ff8db3;
     --shadow: none;
   }
 }
@@ -183,6 +185,7 @@ label { display: grid; gap: 5px; font-weight: 500; font-size: 0.92rem; }
 .tag.exam-cbse { color: var(--cbse); }
 .tag.exam-jeemain { color: var(--main); }
 .tag.exam-jeeadvanced { color: var(--adv); }
+.tag.exam-jeepyqs { color: var(--pyq); }
 .hits { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .hits li { padding: 6px 10px; background: var(--bg); border-radius: 7px; }
 .ch-num { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }

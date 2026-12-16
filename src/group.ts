@@ -28,7 +28,7 @@ export function groupBooks(books: Book[]): TopGroup[] {
   }));
 }
 
-export const examShort = (e: Exam) => (e === 'JEE Advanced' ? 'Advanced' : e === 'JEE Main' ? 'Main' : e);
+export const examShort = (e: Exam) => (e.startsWith('JEE ') ? e.slice(4) : e); // Main, Advanced, PYQs
 
 export function bookMeta(b: Book): string {
   return [b.exam, b.grade && `Class ${b.grade}`, b.volume && `Vol ${b.volume}`, b.publisher].filter(Boolean).join(' · ');

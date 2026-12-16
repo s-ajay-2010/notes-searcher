@@ -154,7 +154,7 @@ export function ImportDialog({ books, onClose, onImported }: { books: Book[]; on
         <h3>Format</h3>
         <p className="muted small">
           <code>{'{ "books": [...] }'}</code>, a plain array of books, or one book object. Each book needs{' '}
-          <code>exam</code> (CBSE, JEE Main or JEE Advanced — "jee adv", "mains" are understood) and <code>subject</code>;{' '}
+          <code>exam</code> (CBSE, JEE Main, JEE Advanced or JEE PYQs — "jee adv", "mains", "pyq" are understood) and <code>subject</code>;{' '}
           <code>grade</code>, <code>volume</code>, <code>publisher</code>, <code>title</code> and <code>chapters</code> (a list of
           names) are optional. Importing a book that already exists updates its chapters instead of duplicating it.
         </p>

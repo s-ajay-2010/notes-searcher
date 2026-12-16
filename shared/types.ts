@@ -3,13 +3,14 @@ import { EXAMS } from './model.js';
 
 export * from './model.js';
 
-/** Accepts loose spellings people type into JSON files: "jee adv", "JEE-Advanced", "mains", "cbse" … */
+/** Accepts loose spellings people type into JSON files: "jee adv", "JEE-Advanced", "mains", "pyq", "cbse" … */
 export function normalizeExam(value: unknown): unknown {
   if (typeof value !== 'string') return value;
   const v = value.toLowerCase().replace(/[^a-z]/g, '');
   if (v === 'cbse') return 'CBSE';
   if (/^(jee)?(main|mains)$/.test(v)) return 'JEE Main';
   if (/^(jee)?(adv|advance|advanced|advd)$/.test(v)) return 'JEE Advanced';
+  if (/^(jee)?(pyq|pyqs|previousyear|previousyears|previousyearquestions?)$/.test(v)) return 'JEE PYQs';
   return value;
 }
 
