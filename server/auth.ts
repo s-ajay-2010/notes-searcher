@@ -29,10 +29,15 @@ async function secret(db: Client): Promise<string> {
 const b64 = (s: string) => Buffer.from(s).toString('base64url');
 const sign = (data: string, key: string) => createHmac('sha256', key).update(data).digest('base64url');
 
-export async function startSession(c: Context, user: SessionUser) {
+/** A signed session token. The web app keeps it in an httpOnly cookie; the Android app sends it as a Bearer token. */
+export async function issueToken(user: SessionUser): Promise<string> {
   const db = await getDb();
   const payload = b64(JSON.stringify({ uid: user.id, u: user.username, exp: Math.floor(Date.now() / 1000) + MAX_AGE }));
-  setCookie(c, COOKIE, `${payload}.${sign(payload, await secret(db))}`, {
+  return `${payload}.${sign(payload, await secret(db))}`;
+}
+
+export async function startSession(c: Context, user: SessionUser) {
+  setCookie(c, COOKIE, await issueToken(user), {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === 'https:',
     sameSite: 'Lax',
@@ -46,7 +51,8 @@ export function endSession(c: Context) {
 }
 
 export async function readSession(c: Context): Promise<SessionUser | null> {
-  const raw = getCookie(c, COOKIE);
+  const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
+  const raw = bearer ?? getCookie(c, COOKIE);
   if (!raw) return null;
   const [payload, mac] = raw.split('.');
   if (!payload || !mac) return null;

@@ -40,8 +40,13 @@ const SCHEMA: string[] = [
      title TEXT NOT NULL,
      publisher TEXT NOT NULL DEFAULT '',
      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     rev INTEGER NOT NULL DEFAULT 0
    )`,
+  // Sync support (see BUMP_REV in books.ts).
+  `CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`,
+  `INSERT OR IGNORE INTO counters (name, value) VALUES ('rev', 0)`,
+  `CREATE TABLE IF NOT EXISTS deleted_books (id INTEGER PRIMARY KEY, rev INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS chapters (
      id INTEGER PRIMARY KEY,
      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -75,6 +80,7 @@ async function init(): Promise<Client> {
   const { url, authToken } = databaseConfig();
   const db = await createClient(url, authToken);
   await db.batch(SCHEMA, 'write');
+  await migrate(db);
 
   // Seed the books from the cover photos exactly once, so deleting them later doesn't bring them back.
   const seeded = await db.execute(`SELECT value FROM meta WHERE key = 'seeded'`);
@@ -85,6 +91,13 @@ async function init(): Promise<Client> {
     await db.batch(stmts, 'write');
   }
   return db;
+}
+
+/** Changes for databases created before a column existed. */
+async function migrate(db: Client) {
+  const cols = (await db.execute(`PRAGMA table_info(books)`)).rows.map((r) => String(r.name));
+  if (!cols.includes('rev')) await db.execute(`ALTER TABLE books ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS books_rev ON books(rev)`);
 }
 
 let ready: Promise<Client> | undefined;

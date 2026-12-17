@@ -15,6 +15,14 @@ export function bookKey(b: BookData): string {
 type BookRef = { sql: string; args: (string | number)[] };
 
 /**
+ * Change tracking for app sync: every write bumps a global revision counter and stamps the rows it
+ * touches (deleted books leave a tombstone), so a client holding revision N can fetch only what
+ * changed after N.
+ */
+export const BUMP_REV: InStatement = `UPDATE counters SET value = value + 1 WHERE name = 'rev'`;
+const CUR_REV = `(SELECT value FROM counters WHERE name = 'rev')`;
+
+/**
  * Replaces a book's chapters and its search-index rows. `book` is an SQL expression yielding the
  * book id; in every statement below it is the first placeholder, so its args go first.
  */
@@ -37,13 +45,14 @@ function chapterStatements(b: BookData, book: BookRef): InStatement[] {
 export function upsertBookStatements(b: BookData): InStatement[] {
   const key = bookKey(b);
   return [
+    BUMP_REV,
     {
-      sql: `INSERT INTO books (key, exam, subject, grade, volume, title, publisher)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO books (key, exam, subject, grade, volume, title, publisher, rev)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ${CUR_REV})
             ON CONFLICT(key) DO UPDATE SET
               exam = excluded.exam, subject = excluded.subject, grade = excluded.grade,
               volume = excluded.volume, title = excluded.title, publisher = excluded.publisher,
-              updated_at = CURRENT_TIMESTAMP`,
+              rev = excluded.rev, updated_at = CURRENT_TIMESTAMP`,
       args: [key, b.exam, b.subject, b.grade, b.volume, finalTitle(b), b.publisher],
     },
     ...chapterStatements(b, { sql: `SELECT id FROM books WHERE key = ?`, args: [key] }),
@@ -53,9 +62,10 @@ export function upsertBookStatements(b: BookData): InStatement[] {
 /** Update a specific book by id (the edit form). */
 export function updateBookStatements(id: number, b: BookData): InStatement[] {
   return [
+    BUMP_REV,
     {
       sql: `UPDATE books SET key = ?, exam = ?, subject = ?, grade = ?, volume = ?, title = ?, publisher = ?,
-              updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+              rev = ${CUR_REV}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
       args: [bookKey(b), b.exam, b.subject, b.grade, b.volume, finalTitle(b), b.publisher, id],
     },
     ...chapterStatements(b, { sql: `SELECT ?`, args: [id] }),
@@ -64,6 +74,8 @@ export function updateBookStatements(id: number, b: BookData): InStatement[] {
 
 export function deleteBookStatements(id: number): InStatement[] {
   return [
+    BUMP_REV,
+    { sql: `INSERT OR REPLACE INTO deleted_books (id, rev) VALUES (?, ${CUR_REV})`, args: [id] },
     { sql: `DELETE FROM chapter_fts WHERE book_id = ?`, args: [id] },
     { sql: `DELETE FROM chapters WHERE book_id = ?`, args: [id] },
     { sql: `DELETE FROM books WHERE id = ?`, args: [id] },

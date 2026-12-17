@@ -6,7 +6,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
 import { bookInputSchema, EXAMS, importSchema, type ImportResult } from '../shared/types.js';
 import {
-  clearLoginFailures, endSession, loginBlockedFor, readSession, recordLoginFailure,
+  clearLoginFailures, endSession, issueToken, loginBlockedFor, readSession, recordLoginFailure,
   requireAuth, signupOpen, startSession, type SessionUser,
 } from './auth.js';
 import { bookKey, deleteBookStatements, loadBooks, updateBookStatements, upsertBookStatements } from './books.js';
@@ -51,10 +51,18 @@ async function body(c: { req: { json: () => Promise<unknown> } }): Promise<unkno
 
 // ---------- auth ----------
 
+/** `client: "app"` (the Android app) gets the session token in the response body instead of a cookie. */
+async function signIn(c: Parameters<typeof startSession>[0], user: SessionUser, client?: string) {
+  if (client === 'app') return c.json({ user, token: await issueToken(user) });
+  await startSession(c, user);
+  return c.json({ user });
+}
+
 const credentials = z.object({
   username: z.string().trim().min(3, 'Username must be at least 3 characters').max(40)
     .regex(/^[a-zA-Z0-9_.-]+$/, 'Username may use letters, digits, _ . -'),
   password: z.string().min(8, 'Password must be at least 8 characters').max(200),
+  client: z.string().optional(),
 });
 
 app.get('/auth/me', async (c) => {
@@ -67,7 +75,7 @@ app.get('/auth/me', async (c) => {
 });
 
 app.post('/auth/register', async (c) => {
-  const { username, password } = credentials.parse(await body(c));
+  const { username, password, client } = credentials.parse(await body(c));
   const db = await getDb();
   const hash = await bcrypt.hash(password, 10);
   const open = process.env.ALLOW_SIGNUP === 'true';
@@ -83,13 +91,13 @@ app.post('/auth/register', async (c) => {
   if (!row) {
     return c.json({ error: open ? 'That username is taken' : 'Sign-up is closed: an account already exists' }, 403);
   }
-  const user = { id: Number(row.id), username: String(row.username) };
-  await startSession(c, user);
-  return c.json({ user });
+  return signIn(c, { id: Number(row.id), username: String(row.username) }, client);
 });
 
 app.post('/auth/login', async (c) => {
-  const { username, password } = z.object({ username: z.string(), password: z.string() }).parse(await body(c));
+  const { username, password, client } = z
+    .object({ username: z.string(), password: z.string(), client: z.string().optional() })
+    .parse(await body(c));
   const wait = loginBlockedFor(username);
   if (wait) return c.json({ error: `Too many attempts. Try again in ${wait}s.` }, 429);
   const db = await getDb();
@@ -100,9 +108,7 @@ app.post('/auth/login', async (c) => {
     return c.json({ error: 'Wrong username or password' }, 401);
   }
   clearLoginFailures(username);
-  const user = { id: Number(row.id), username: String(row.username) };
-  await startSession(c, user);
-  return c.json({ user });
+  return signIn(c, { id: Number(row.id), username: String(row.username) }, client);
 });
 
 app.post('/auth/logout', (c) => {
@@ -117,6 +123,7 @@ app.use('/books', requireAuth);
 app.use('/search', requireAuth);
 app.use('/import', requireAuth);
 app.use('/export', requireAuth);
+app.use('/sync', requireAuth);
 
 const idParam = (raw: string) => {
   const id = Number(raw);
@@ -212,6 +219,30 @@ app.get('/export', async (c) => {
   }));
   c.header('Content-Disposition', 'attachment; filename="notes-searcher-books.json"');
   return c.json({ books: out });
+});
+
+/**
+ * Delta sync for the Android app. `since` is the revision the client last saw; the response holds the
+ * books changed after it, the ids deleted after it, and the new revision. No `since` (or one from a
+ * different database) returns everything with `full: true`.
+ */
+app.get('/sync', async (c) => {
+  const db = await getDb();
+  const sinceRaw = c.req.query('since');
+  const [revRs] = await db.batch([`SELECT value FROM counters WHERE name = 'rev'`], 'read');
+  const rev = Number(revRs!.rows[0]!.value);
+  let since = sinceRaw === undefined ? NaN : Number(sinceRaw);
+  const full = !Number.isInteger(since) || since < 0 || since > rev;
+  if (full) since = -1;
+  const [changed, deleted] = await db.batch(
+    [
+      { sql: `SELECT id FROM books WHERE rev > ? AND rev <= ?`, args: [since, rev] },
+      { sql: `SELECT id FROM deleted_books WHERE rev > ? AND rev <= ?`, args: [since, rev] },
+    ],
+    'read',
+  );
+  const books = await loadBooks(db, changed!.rows.map((r) => Number(r.id)));
+  return c.json({ rev, full, books, deleted: full ? [] : deleted!.rows.map((r) => Number(r.id)) });
 });
 
 app.notFound((c) => c.json({ error: 'Not found' }, 404));
