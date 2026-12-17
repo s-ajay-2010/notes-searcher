@@ -10,6 +10,21 @@ Physics I–IV, Mathematics I–IV).
 - **Account-gated** – every page and API call needs a sign-in. The first account to sign up becomes the only one;
   sign-up then closes (set `ALLOW_SIGNUP=true` to allow more).
 
+## Android app
+
+[`android/`](android/) is a native Kotlin + Jetpack Compose app. Download the latest APK from
+[Releases](https://github.com/s-ajay-2010/notes-searcher/releases/latest); GitHub Actions builds it on every push
+that touches `android/` (no local Android SDK needed).
+
+- **Works from a local copy.** All books live in an SQLite database on the phone; browsing and search never wait
+  for the network.
+- **Changes sync immediately.** Adding, editing or deleting a book updates the phone at once, queues the change,
+  and starts a sync: queued changes are sent, then only books changed since the last sync are fetched
+  (`GET /api/sync?since=<revision>` — an up-to-date check is a ~50-byte response).
+- **Offline-safe.** With no connection the changes wait in the queue (shown as "N changes waiting to upload") and a
+  background job sends them when the network returns, even if the app is closed.
+- Signs in with the same account as the website (token auth); JSON import works too.
+
 ## Stack
 
 - **Backend:** TypeScript, [Hono](https://hono.dev) — runs as a Vercel function (`api/index.ts`) or a local Node server (`server/dev.ts`).
