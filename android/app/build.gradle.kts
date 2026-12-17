@@ -9,7 +9,10 @@ val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 
 android {
     namespace = "app.notessearcher"
-    compileSdk = 36
+    // Current AndroidX releases require compiling against API 37.1.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "app.notessearcher"
