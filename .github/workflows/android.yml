@@ -1,0 +1,63 @@
+name: Android app
+
+# Builds the APK on GitHub's machines (they already have the Android SDK) and publishes it as a release.
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.9.4'
+
+      # Optional: a private release key. Without these secrets the repo's debug key is used.
+      - name: Decode signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/NotesSearcher-${{ github.run_number }}.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NotesSearcher-${{ github.run_number }}
+          path: ${{ runner.temp }}/NotesSearcher-${{ github.run_number }}.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: android-${{ github.run_number }}
+          name: Android app (build ${{ github.run_number }})
+          make_latest: true
+          body: |
+            Install `NotesSearcher-${{ github.run_number }}.apk` on your phone (allow installs from your browser or file manager when asked).
+            Built from ${{ github.sha }}.
+          files: ${{ runner.temp }}/NotesSearcher-${{ github.run_number }}.apk
