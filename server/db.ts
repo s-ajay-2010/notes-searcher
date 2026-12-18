@@ -5,21 +5,26 @@ import { upsertBookStatements } from './books.js';
 
 /**
  * Database: libSQL (SQLite). Locally a file in .data/, in production a Turso database.
- * The Vercel Turso integration may add a prefix to its env vars, so any *_DATABASE_URL works.
+ * The Vercel Turso integration prefixes its variables (e.g. STORAGE_TURSO_DATABASE_URL), so the
+ * known names are tried first, then any *_TURSO_DATABASE_URL / *_TURSO_AUTH_TOKEN pair.
  */
-function findEnv(names: string[], suffix: string): string | undefined {
-  for (const n of names) if (process.env[n]) return process.env[n];
-  const key = Object.keys(process.env).find((k) => k.endsWith(suffix) && process.env[k]);
-  return key ? process.env[key] : undefined;
+function findEnv(names: string[], suffix: string): { key: string; value: string } | undefined {
+  const key =
+    names.find((n) => process.env[n]) ?? Object.keys(process.env).sort().find((k) => k.endsWith(suffix) && process.env[k]);
+  return key ? { key, value: process.env[key]! } : undefined;
 }
 
+export class DatabaseNotConfigured extends Error {}
+
 export function databaseConfig() {
-  const url = findEnv(['TURSO_DATABASE_URL', 'LIBSQL_URL', 'DATABASE_URL'], '_DATABASE_URL');
-  const authToken = findEnv(['TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN', 'DATABASE_AUTH_TOKEN'], '_AUTH_TOKEN');
-  if (url) return { url, authToken, persistent: true };
-  // No database configured. On Vercel the only writable place is /tmp, which does not survive cold starts.
-  if (process.env.VERCEL) return { url: 'file:/tmp/notes.db', authToken: undefined, persistent: false };
-  return { url: 'file:.data/notes.db', authToken: undefined, persistent: true };
+  const url = findEnv(['STORAGE_TURSO_DATABASE_URL', 'TURSO_DATABASE_URL', 'LIBSQL_URL'], '_TURSO_DATABASE_URL');
+  const token = findEnv(['STORAGE_TURSO_AUTH_TOKEN', 'TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN'], '_TURSO_AUTH_TOKEN');
+  if (url) return { url: url.value, urlKey: url.key, authToken: token?.value, tokenKey: token?.key };
+  // On Vercel there is nowhere durable to fall back to: never keep accounts or books in throwaway storage.
+  if (process.env.VERCEL) {
+    throw new DatabaseNotConfigured('No database is connected. Connect a Turso database to this Vercel project.');
+  }
+  return { url: 'file:.data/notes.db', urlKey: 'local file', authToken: undefined, tokenKey: undefined };
 }
 
 const SCHEMA: string[] = [
@@ -77,7 +82,9 @@ async function createClient(url: string, authToken?: string): Promise<Client> {
 }
 
 async function init(): Promise<Client> {
-  const { url, authToken } = databaseConfig();
+  const { url, urlKey, authToken, tokenKey } = databaseConfig();
+  // Host only (never the token), so deploy logs show which database is in use.
+  console.log(`[db] ${url.replace(/^\w+:\/\//, '').split('/')[0]} (url from ${urlKey}, token from ${tokenKey ?? 'none'})`);
   const db = await createClient(url, authToken);
   await db.batch(SCHEMA, 'write');
   await migrate(db);

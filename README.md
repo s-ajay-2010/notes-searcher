@@ -62,9 +62,10 @@ See [`seed/narayana-jee-advanced-xi.json`](seed/narayana-jee-advanced-xi.json) f
 
 ## Deploy (Vercel)
 
-Connect a Turso database to the project (Vercel → Storage → Turso). The app reads `TURSO_DATABASE_URL` /
-`TURSO_AUTH_TOKEN` (any `*_DATABASE_URL` / `*_AUTH_TOKEN` pair works). The schema and seed data are created on first
-request. Without a database the app still runs, but data lives in `/tmp` and resets — the UI shows a warning.
+Connect a Turso database to the project (Vercel → Storage → Turso). The app reads `STORAGE_TURSO_DATABASE_URL` /
+`STORAGE_TURSO_AUTH_TOKEN` (or `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`). Tables and seed data are created on the
+first request, and the deploy log shows which database host is in use. Without a database the API answers 503 rather
+than keeping accounts or books anywhere temporary.
 
 ## API
 

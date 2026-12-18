@@ -119,13 +119,6 @@ function Main({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         </div>
       </header>
 
-      {!me.persistent && (
-        <div className="banner warn">
-          No database is connected, so changes are stored temporarily and will reset. Connect a Turso database to
-          keep them.
-        </div>
-      )}
-
       <div className="layout">
         <Sidebar books={books ?? []} filter={filter} onChange={setFilter} />
         <main className="content">

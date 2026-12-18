@@ -24,7 +24,6 @@ async function call<T>(path: string, init?: RequestInit & { json?: unknown }): P
 export interface Me {
   user: { id: number; username: string } | null;
   signupOpen: boolean;
-  persistent: boolean;
 }
 
 export const api = {

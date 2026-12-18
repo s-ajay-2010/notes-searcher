@@ -10,7 +10,7 @@ import {
   requireAuth, signupOpen, startSession, type SessionUser,
 } from './auth.js';
 import { bookKey, deleteBookStatements, loadBooks, updateBookStatements, upsertBookStatements } from './books.js';
-import { databaseConfig, getDb } from './db.js';
+import { DatabaseNotConfigured, getDb } from './db.js';
 import { search } from './search.js';
 
 type Env = { Variables: { user: SessionUser } };
@@ -33,6 +33,7 @@ app.use(async (c, next) => {
 app.onError((err, c) => {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   if (err instanceof z.ZodError) return c.json({ error: formatZod(err) }, 400);
+  if (err instanceof DatabaseNotConfigured) return c.json({ error: err.message }, 503);
   console.error(err);
   return c.json({ error: 'Server error' }, 500);
 });
@@ -70,7 +71,6 @@ app.get('/auth/me', async (c) => {
   return c.json({
     user: await readSession(c),
     signupOpen: await signupOpen(db),
-    persistent: databaseConfig().persistent,
   });
 });
 
