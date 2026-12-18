@@ -9,7 +9,13 @@ import app.notessearcher.NotesApp
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val repo = (applicationContext as NotesApp).repository
-        return if (repo.sync()) Result.success() else if (runAttemptCount < 10) Result.retry() else Result.failure()
+        return when {
+            repo.sync() -> Result.success()
+            // Needs the user to sign in again; the queue is sent on the next sync after that.
+            repo.sessionExpired.value -> Result.failure()
+            runAttemptCount < 10 -> Result.retry()
+            else -> Result.failure()
+        }
     }
 
     companion object {

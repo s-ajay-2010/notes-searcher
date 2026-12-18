@@ -4,7 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
-import { bookInputSchema, EXAMS, importSchema, type ImportResult } from '../shared/types.js';
+import { bookInputSchema, importSchema, type ImportResult } from '../shared/types.js';
 import {
   clearLoginFailures, endSession, issueToken, loginBlockedFor, readSession, recordLoginFailure,
   requireAuth, signupOpen, startSession, type SessionUser,
@@ -133,12 +133,7 @@ const idParam = (raw: string) => {
 
 app.get('/books', async (c) => {
   const db = await getDb();
-  return c.json({ books: await loadBooks(db), exams: EXAMS });
-});
-
-app.get('/books/:id', async (c) => {
-  const [book] = await loadBooks(await getDb(), [idParam(c.req.param('id'))]);
-  return book ? c.json({ book }) : c.json({ error: 'Book not found' }, 404);
+  return c.json({ books: await loadBooks(db) });
 });
 
 async function keyTaken(key: string, exceptId?: number) {

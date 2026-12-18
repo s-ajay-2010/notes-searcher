@@ -162,7 +162,7 @@ function Main({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       )}
       {dialog?.kind === 'import' && (
         <ImportDialog
-          books={books ?? []}
+          bookCount={books?.length ?? 0}
           onClose={() => setDialog(null)}
           onImported={reload}
         />
@@ -172,7 +172,7 @@ function Main({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
-export function SearchIcon() {
+function SearchIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
       <circle cx="11" cy="11" r="7" />

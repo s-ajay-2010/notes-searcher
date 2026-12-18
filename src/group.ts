@@ -1,14 +1,14 @@
 import { EXAM_GROUPS, type Book, type Exam } from '../shared/model';
 
-export interface SubjectGroup {
+interface SubjectGroup {
   subject: string;
   books: Book[];
 }
-export interface ExamSection {
+interface ExamSection {
   exam: Exam;
   subjects: SubjectGroup[];
 }
-export interface TopGroup {
+interface TopGroup {
   label: string;
   sections: ExamSection[];
 }

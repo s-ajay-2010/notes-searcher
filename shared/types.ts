@@ -4,7 +4,7 @@ import { EXAMS } from './model.js';
 export * from './model.js';
 
 /** Accepts loose spellings people type into JSON files: "jee adv", "JEE-Advanced", "mains", "pyq", "cbse" … */
-export function normalizeExam(value: unknown): unknown {
+function normalizeExam(value: unknown): unknown {
   if (typeof value !== 'string') return value;
   const v = value.toLowerCase().replace(/[^a-z]/g, '');
   if (v === 'cbse') return 'CBSE';

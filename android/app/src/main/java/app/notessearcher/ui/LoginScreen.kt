@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.notessearcher.BuildConfig
 import app.notessearcher.data.ApiException
@@ -41,7 +42,7 @@ import java.io.IOException
 fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, expired: Boolean) {
     var server by remember { mutableStateOf(presetServer ?: BuildConfig.DEFAULT_SERVER) }
     var username by remember { mutableStateOf(presetUser ?: "") }
-    var password by remember { mutableStateOf("") }
+    val password = rememberTextFieldState()
     var showServer by remember { mutableStateOf(false) }
     var signupOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -55,7 +56,7 @@ fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, ex
         error = null
         scope.launch {
             try {
-                repo.signIn(server, username, password, register)
+                repo.signIn(server, username, password.text.toString(), register)
             } catch (e: ApiException) {
                 error = e.message
             } catch (e: IOException) {
@@ -93,10 +94,10 @@ fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, ex
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 )
-                OutlinedTextField(
-                    value = password, onValueChange = { password = it }, label = { Text("Password") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                OutlinedSecureTextField(
+                    state = password,
+                    label = { Text("Password") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (showServer) {
@@ -109,7 +110,7 @@ fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, ex
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Button(
                     onClick = { submit(register = false) },
-                    enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
+                    enabled = !busy && username.isNotBlank() && password.text.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (busy) CircularProgressIndicator(Modifier.padding(2.dp), strokeWidth = 2.dp) else Text("Sign in")
@@ -117,7 +118,7 @@ fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, ex
                 if (signupOpen) {
                     TextButton(
                         onClick = { submit(register = true) },
-                        enabled = !busy && username.isNotBlank() && password.length >= 8,
+                        enabled = !busy && username.isNotBlank() && password.text.length >= 8,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Create the account instead (password: 8+ characters)") }
                 }

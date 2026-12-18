@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from 'react';
-import type { Book, ImportResult } from '../../shared/model';
+import type { ImportResult } from '../../shared/model';
 import { api } from '../api';
 import { Modal } from './Modal';
 
@@ -24,7 +24,7 @@ type FileStatus =
   | { name: string; state: 'done'; result: ImportResult }
   | { name: string; state: 'failed'; error: string };
 
-export function ImportDialog({ books, onClose, onImported }: { books: Book[]; onClose: () => void; onImported: () => void }) {
+export function ImportDialog({ bookCount, onClose, onImported }: { bookCount: number; onClose: () => void; onImported: () => void }) {
   const [files, setFiles] = useState<FileStatus[]>([]);
   const [pasted, setPasted] = useState('');
   const [drag, setDrag] = useState(false);
@@ -78,14 +78,6 @@ export function ImportDialog({ books, onClose, onImported }: { books: Book[]; on
     const a = Object.assign(document.createElement('a'), { href: url, download: name });
     a.click();
     URL.revokeObjectURL(url);
-  }
-
-  function exportAll() {
-    download('notes-searcher-books.json', {
-      books: books.map(({ exam, subject, grade, volume, title, publisher, chapters }) => ({
-        exam, subject, grade, volume, title, publisher, chapters: chapters.map((c) => c.title),
-      })),
-    });
   }
 
   const onDrop = (e: DragEvent) => {
@@ -161,7 +153,7 @@ export function ImportDialog({ books, onClose, onImported }: { books: Book[]; on
         <pre>{JSON.stringify(EXAMPLE, null, 2)}</pre>
         <div className="row">
           <button className="btn" onClick={() => download('example-books.json', EXAMPLE)}>Download example</button>
-          <button className="btn" onClick={exportAll}>Export all {books.length} books</button>
+          <a className="btn" href="/api/export" download>Export all {bookCount} books</a>
         </div>
       </div>
     </Modal>

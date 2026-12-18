@@ -31,7 +31,6 @@ private fun run(books: List<Book>, tokens: List<String>, matches: (String, List<
     val out = mutableListOf<Scored>()
     for (book in books) {
         val bookWords = tokenize("${book.title} ${book.subject} ${book.exam} ${book.publisher}")
-        var bookMatchesAll = true
         var bestChapterScore = 0
         val chapterHits = mutableListOf<Chapter>()
         for (ch in book.chapters) {
@@ -43,10 +42,9 @@ private fun run(books: List<Book>, tokens: List<String>, matches: (String, List<
                 if (s > bestChapterScore) bestChapterScore = s
             }
         }
-        if (chapterHits.isEmpty()) bookMatchesAll = tokens.all { matches(it, bookWords) }
         when {
             chapterHits.isNotEmpty() -> out += Scored(SearchHit(book, chapterHits, false), 100 + bestChapterScore)
-            bookMatchesAll -> out += Scored(SearchHit(book, emptyList(), true), 0)
+            tokens.all { matches(it, bookWords) } -> out += Scored(SearchHit(book, emptyList(), true), 0)
         }
     }
     return out.sortedWith(compareByDescending<Scored> { it.score }.thenBy(bookOrder) { it.hit.book }).map { it.hit }

@@ -3,7 +3,7 @@ import { defaultTitle, type Book, type BookData, type Chapter, type Exam } from 
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
-export function finalTitle(b: BookData): string {
+function finalTitle(b: BookData): string {
   return b.title?.trim() || defaultTitle(b);
 }
 
@@ -97,7 +97,7 @@ function rowToBook(r: Row): Book {
 }
 
 /** Volumes sort as roman or arabic numerals, so Vol II comes before Vol X. */
-export function volumeOrder(v: string): number {
+function volumeOrder(v: string): number {
   const s = v.trim().toUpperCase();
   if (/^\d+$/.test(s)) return Number(s);
   const map: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100 };
@@ -110,7 +110,7 @@ export function volumeOrder(v: string): number {
   return total;
 }
 
-export function compareBooks(a: Book, b: Book): number {
+function compareBooks(a: Book, b: Book): number {
   return (
     a.exam.localeCompare(b.exam) ||
     a.subject.localeCompare(b.subject) ||
