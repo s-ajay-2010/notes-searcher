@@ -62,12 +62,16 @@ See [`seed/narayana-jee-advanced-xi.json`](seed/narayana-jee-advanced-xi.json) f
 
 ## Deploy (Vercel)
 
-Connect a Turso database to the project (Vercel → Storage → Turso), then set **`TURSO_DATABASE_URL`** (production)
-to that database's `libsql://…` address. The integration's own `STORAGE_TURSO_DATABASE_URL` points every deployment
-at a *new, empty* database, which would lose accounts and books on each redeploy; `TURSO_DATABASE_URL` takes
-precedence, while the token still comes from the integration's `STORAGE_TURSO_AUTH_TOKEN` (it rotates it). Tables and seed data are created on the
-first request, and the deploy log shows which database host is in use. Without a database the API answers 503 rather
-than keeping accounts or books anywhere temporary.
+Connect a Turso database to the project (Vercel → Storage → Turso). **Then pin it:** the integration's
+`STORAGE_TURSO_DATABASE_URL` / `STORAGE_TURSO_AUTH_TOKEN` give every deployment its own new, empty database (so
+accounts and books would vanish on each redeploy). For production set both:
+
+- `TURSO_DATABASE_URL` — the main database's `libsql://…` address
+- `TURSO_AUTH_TOKEN` — a token for that database (Turso dashboard → the database → Create token; mark it Sensitive)
+
+These take precedence over the integration's pair. Tables and seed data are created on the first request, and the
+runtime log line `[db] <host> (url from …, token from …)` shows which database is in use. Without a database the
+API answers 503 rather than keeping accounts or books anywhere temporary.
 
 ## API
 

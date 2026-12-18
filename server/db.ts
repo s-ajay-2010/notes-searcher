@@ -5,10 +5,9 @@ import { upsertBookStatements } from './books.js';
 
 /**
  * Database: libSQL (SQLite). Locally a file in .data/, in production a Turso database.
- * TURSO_DATABASE_URL wins when set: the Vercel Turso integration points STORAGE_TURSO_DATABASE_URL at a
- * fresh database for every deployment, so production pins its permanent database with TURSO_DATABASE_URL
- * (accounts and books then survive redeploys). The token can still come from the integration, which
- * rotates it. Any other *_TURSO_DATABASE_URL / *_TURSO_AUTH_TOKEN pair is a last resort.
+ * TURSO_DATABASE_URL + TURSO_AUTH_TOKEN win when set. The Vercel Turso integration's STORAGE_TURSO_* pair
+ * points every deployment at its own new, empty database (and its token only opens that one), so
+ * production pins its permanent database with its own pair; accounts and books then survive redeploys.
  */
 function findEnv(names: string[], suffix: string): { key: string; value: string } | undefined {
   const key =
@@ -21,6 +20,10 @@ export class DatabaseNotConfigured extends Error {}
 export function databaseConfig() {
   const url = findEnv(['TURSO_DATABASE_URL', 'LIBSQL_URL', 'STORAGE_TURSO_DATABASE_URL'], '_TURSO_DATABASE_URL');
   const token = findEnv(['TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN', 'STORAGE_TURSO_AUTH_TOKEN'], '_TURSO_AUTH_TOKEN');
+  // A pinned address with the integration's per-deployment token is always rejected by Turso.
+  if (url?.key === 'TURSO_DATABASE_URL' && token?.key !== 'TURSO_AUTH_TOKEN') {
+    throw new DatabaseNotConfigured('TURSO_DATABASE_URL is set without TURSO_AUTH_TOKEN. Add a token for that database.');
+  }
   if (url) return { url: url.value, urlKey: url.key, authToken: token?.value, tokenKey: token?.key };
   // On Vercel there is nowhere durable to fall back to: never keep accounts or books in throwaway storage.
   if (process.env.VERCEL) {
