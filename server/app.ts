@@ -92,11 +92,11 @@ app.post('/auth/register', async (c) => {
   // The first password account is the owner and becomes admin; later ones wait for approval.
   const rs = await db.execute({
     sql: open
-      ? `INSERT OR IGNORE INTO users (username, password_hash, role)
-         SELECT ?, ?, CASE WHEN EXISTS (SELECT 1 FROM users WHERE password_hash <> '') THEN 'pending' ELSE 'admin' END
+      ? `INSERT OR IGNORE INTO users (username, password_hash, last_login_at, role)
+         SELECT ?, ?, CURRENT_TIMESTAMP, CASE WHEN EXISTS (SELECT 1 FROM users WHERE password_hash <> '') THEN 'pending' ELSE 'admin' END
          RETURNING id, username, role`
-      : `INSERT INTO users (username, password_hash, role)
-         SELECT ?, ?, 'admin' WHERE NOT EXISTS (SELECT 1 FROM users WHERE password_hash <> '')
+      : `INSERT INTO users (username, password_hash, last_login_at, role)
+         SELECT ?, ?, CURRENT_TIMESTAMP, 'admin' WHERE NOT EXISTS (SELECT 1 FROM users WHERE password_hash <> '')
          RETURNING id, username, role`,
     args: [username, hash],
   });
