@@ -6,7 +6,7 @@ import { upsertBookStatements } from './books.js';
 /**
  * Database: libSQL (SQLite). Locally a file in .data/, in production a Turso database.
  * TURSO_DATABASE_URL + TURSO_AUTH_TOKEN win when set. The Vercel Turso integration's STORAGE_TURSO_* pair
- * points every deployment at its own new, empty database (and its token only opens that one), so
+ * points every deployment at its own database, empty or a copy, (and its token only opens that one), so
  * production pins its permanent database with its own pair; accounts and books then survive redeploys.
  */
 function findEnv(names: string[], suffix: string): { key: string; value: string } | undefined {
@@ -24,7 +24,8 @@ export function databaseConfig() {
   if (url?.key === 'TURSO_DATABASE_URL' && token?.key !== 'TURSO_AUTH_TOKEN') {
     throw new DatabaseNotConfigured('TURSO_DATABASE_URL is set without TURSO_AUTH_TOKEN. Add a token for that database.');
   }
-  // Falling back to a new, empty database would reopen sign-up and hand the first visitor the admin account.
+  // Falling back to a per-deployment database would lose changes, and an empty one would reopen sign-up and
+  // hand the first visitor the admin account.
   if (process.env.VERCEL_ENV === 'production' && url?.key !== 'TURSO_DATABASE_URL') {
     throw new DatabaseNotConfigured('Production needs TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for its permanent database.');
   }

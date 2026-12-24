@@ -103,8 +103,8 @@ See [`seed/narayana-jee-advanced-xi.json`](seed/narayana-jee-advanced-xi.json) f
 ## Deploy (Vercel)
 
 Connect a Turso database to the project (Vercel → Storage → Turso). **Then pin it:** the integration's
-`STORAGE_TURSO_DATABASE_URL` / `STORAGE_TURSO_AUTH_TOKEN` give every deployment its own new, empty database (so
-accounts and books would vanish on each redeploy). For production set both:
+`STORAGE_TURSO_DATABASE_URL` / `STORAGE_TURSO_AUTH_TOKEN` give every deployment its own separate database, empty
+or copied from the main one (so later changes would vanish on each redeploy). For production set both:
 
 - `TURSO_DATABASE_URL` — the main database's `libsql://…` address
 - `TURSO_AUTH_TOKEN` — a token for that database (Turso dashboard → the database → Create token; mark it Sensitive)
