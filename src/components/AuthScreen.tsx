@@ -3,6 +3,7 @@ import { api } from '../api';
 
 const AUTH_ERRORS: Record<string, string> = {
   banned: 'This account has been banned.',
+  busy: 'Too many sign-in attempts. Please wait a few minutes.',
   denied: 'Hack Club sign-in was cancelled.',
   expired: 'That sign-in attempt expired. Please try again.',
   failed: "Hack Club sign-in didn't work. Please try again.",

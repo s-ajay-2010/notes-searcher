@@ -40,7 +40,8 @@ export async function findUser(db: Client, id: number): Promise<AdminUser | null
 /**
  * Finds or creates the account for a Hack Club identity, matched only on its permanent id (never on email,
  * which could hand someone else's account over). New accounts start as `pending`: no access until approved.
- * The username contains characters password sign-up refuses, so the two can never collide.
+ * The username contains a colon, which password sign-up refuses, so the two can never collide. The id is
+ * hex-encoded there because usernames ignore letter case and ids may not.
  */
 export async function upsertHackClubUser(db: Client, who: HackClubIdentity): Promise<AdminUser> {
   const rs = await db.execute({
@@ -49,7 +50,7 @@ export async function upsertHackClubUser(db: Client, who: HackClubIdentity): Pro
           ON CONFLICT(hackclub_id) DO UPDATE SET
             display_name = excluded.display_name, email = excluded.email, last_login_at = CURRENT_TIMESTAMP
           RETURNING ${COLUMNS}`,
-    args: [`hc:${who.sub}`, who.name, who.email, who.sub],
+    args: [`hc:${Buffer.from(who.sub).toString('hex')}`, who.name, who.email, who.sub],
   });
   return rowToUser(rs.rows[0]!);
 }
@@ -68,5 +69,7 @@ export async function changeUser(db: Client, actorId: number, id: number, change
             AND EXISTS (SELECT 1 FROM users a WHERE a.id = ? AND a.role = 'admin' AND a.banned_at IS NULL)`,
     args: [change.role ?? null, change.banned === undefined ? null : Number(change.banned), id, actorId, actorId],
   });
+  // A banned user is refused by the ban itself; this keeps old sessions from coming back when it is lifted.
+  await db.execute({ sql: `DELETE FROM sessions WHERE user_id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND banned_at IS NOT NULL)`, args: [id, id] });
   return rs.rowsAffected === 1;
 }

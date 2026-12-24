@@ -24,6 +24,10 @@ export function databaseConfig() {
   if (url?.key === 'TURSO_DATABASE_URL' && token?.key !== 'TURSO_AUTH_TOKEN') {
     throw new DatabaseNotConfigured('TURSO_DATABASE_URL is set without TURSO_AUTH_TOKEN. Add a token for that database.');
   }
+  // Falling back to a new, empty database would reopen sign-up and hand the first visitor the admin account.
+  if (process.env.VERCEL_ENV === 'production' && url?.key !== 'TURSO_DATABASE_URL') {
+    throw new DatabaseNotConfigured('Production needs TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for its permanent database.');
+  }
   if (url) return { url: url.value, urlKey: url.key, authToken: token?.value, tokenKey: token?.key };
   // On Vercel there is nowhere durable to fall back to: never keep accounts or books in throwaway storage.
   if (process.env.VERCEL) {
@@ -59,6 +63,9 @@ const SCHEMA: string[] = [
      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
      rev INTEGER NOT NULL DEFAULT 0
    )`,
+  // See auth.ts. Times are Unix seconds.
+  `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, n INTEGER NOT NULL, resets_at INTEGER NOT NULL)`,
   // Sync support (see BUMP_REV in books.ts).
   `CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`,
   `INSERT OR IGNORE INTO counters (name, value) VALUES ('rev', 0)`,
@@ -95,7 +102,7 @@ async function createClient(url: string, authToken?: string): Promise<Client> {
 async function init(): Promise<Client> {
   const { url, urlKey, authToken, tokenKey } = databaseConfig();
   // Host only (never the token), so deploy logs show which database is in use.
-  console.log(`[db] ${url.replace(/^\w+:\/\//, '').split('/')[0]} (url from ${urlKey}, token from ${tokenKey ?? 'none'})`);
+  console.log(`[db] ${url.startsWith('file:') ? url : new URL(url).host} (url from ${urlKey}, token from ${tokenKey ?? 'none'})`);
   const db = await createClient(url, authToken);
   await db.batch(SCHEMA, 'write');
   await migrate(db);
@@ -134,6 +141,8 @@ async function migrate(db: Client) {
       'write',
     );
   }
+  // Signed the self-contained tokens used before the sessions table; dropping it ends them all.
+  await db.execute(`DELETE FROM meta WHERE key = 'session_secret'`);
   await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS users_hackclub ON users(hackclub_id)`);
 }
 

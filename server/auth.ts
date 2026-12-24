@@ -1,13 +1,14 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Client } from '@libsql/client';
 import type { Context, Next } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Role } from '../shared/model.js';
 import { getDb } from './db.js';
-import { findUser, hasRole } from './users.js';
+import { hasRole, toRole } from './users.js';
 
 const COOKIE = 'ns_session';
 const MAX_AGE = 60 * 60 * 24 * 30; // 30 days
+const now = () => Math.floor(Date.now() / 1000);
 
 export interface SessionUser {
   id: number;
@@ -16,28 +17,24 @@ export interface SessionUser {
   role: Role;
 }
 
-let secretCache: string | undefined;
+// ---------- sessions ----------
+// A session is a random token with a row in the database, so signing out or a ban really ends it. Only the
+// token's hash is stored: someone who could read the table still couldn't sign in with it.
 
-/** SESSION_SECRET if set; otherwise a random secret generated once and kept in the database. */
-async function secret(db: Client): Promise<string> {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  if (secretCache) return secretCache;
-  await db.execute({
-    sql: `INSERT OR IGNORE INTO meta (key, value) VALUES ('session_secret', ?)`,
-    args: [randomBytes(32).toString('base64url')],
-  });
-  const rs = await db.execute(`SELECT value FROM meta WHERE key = 'session_secret'`);
-  return (secretCache = String(rs.rows[0]!.value));
-}
+const hashToken = (token: string) => createHash('sha256').update(token).digest('base64url');
 
-const b64 = (s: string) => Buffer.from(s).toString('base64url');
-const sign = (data: string, key: string) => createHmac('sha256', key).update(data).digest('base64url');
-
-/** A signed session token. The web app keeps it in an httpOnly cookie; the Android app sends it as a Bearer token. */
+/** Starts a session. The web app keeps the token in an httpOnly cookie; the Android app sends it as a Bearer token. */
 export async function issueToken(user: SessionUser): Promise<string> {
   const db = await getDb();
-  const payload = b64(JSON.stringify({ uid: user.id, u: user.username, exp: Math.floor(Date.now() / 1000) + MAX_AGE }));
-  return `${payload}.${sign(payload, await secret(db))}`;
+  const token = randomBytes(32).toString('base64url');
+  await db.batch(
+    [
+      { sql: `DELETE FROM sessions WHERE expires_at <= ?`, args: [now()] },
+      { sql: `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`, args: [hashToken(token), user.id, now() + MAX_AGE] },
+    ],
+    'write',
+  );
+  return token;
 }
 
 /** Vercel always serves over HTTPS, whatever address the function itself sees. */
@@ -53,29 +50,26 @@ export async function startSession(c: Context, user: SessionUser) {
   });
 }
 
-export function endSession(c: Context) {
+const sentToken = (c: Context) => c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1] ?? getCookie(c, COOKIE);
+
+export async function endSession(c: Context) {
+  const token = sentToken(c);
+  if (token) await (await getDb()).execute({ sql: `DELETE FROM sessions WHERE token_hash = ?`, args: [hashToken(token)] });
   deleteCookie(c, COOKIE, { path: '/' });
 }
 
+/** Looked up on every request, so sign-out, a ban or a role change applies immediately. */
 export async function readSession(c: Context): Promise<SessionUser | null> {
-  const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
-  const raw = bearer ?? getCookie(c, COOKIE);
-  if (!raw) return null;
-  const [payload, mac] = raw.split('.');
-  if (!payload || !mac) return null;
-  const db = await getDb();
-  const expected = Buffer.from(sign(payload, await secret(db)));
-  const given = Buffer.from(mac);
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (typeof data.exp !== 'number' || data.exp < Date.now() / 1000) return null;
-    // Looked up on every request, so a ban or role change applies immediately to sessions already open.
-    const user = await findUser(db, Number(data.uid));
-    return user && !user.banned ? { id: user.id, username: user.username, name: user.name, role: user.role } : null;
-  } catch {
-    return null;
-  }
+  const token = sentToken(c);
+  if (!token) return null;
+  const rs = await (await getDb()).execute({
+    sql: `SELECT u.id, u.username, u.display_name, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = ? AND s.expires_at > ? AND u.banned_at IS NULL`,
+    args: [hashToken(token), now()],
+  });
+  const row = rs.rows[0];
+  if (!row) return null;
+  return { id: Number(row.id), username: String(row.username), name: String(row.display_name || row.username), role: toRole(row.role) };
 }
 
 /** Middleware: signed in, not banned, and at least this role. */
@@ -97,19 +91,62 @@ export async function signupOpen(db: Client): Promise<boolean> {
   return Number(rs.rows[0]!.taken) === 0;
 }
 
-// Slow down password guessing: per-username failure counter, in memory (per server instance).
-const failures = new Map<string, { n: number; until: number }>();
-export function loginBlockedFor(username: string): number {
-  const f = failures.get(username.toLowerCase());
-  return f && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 1000) : 0;
+// ---------- password guessing ----------
+// Every attempt is counted before its password is checked, in the database, so neither sending many at once
+// nor reaching another server instance gets extra guesses. The tight limits belong to the guesser's own
+// address; the one per account is loose, because anyone can use it up and that keeps its owner out too.
+
+const MINUTES = 60;
+
+/** The visitor's network. Only Vercel's own header is trusted: it overwrites whatever the client sends. */
+function clientNetwork(c: Context): string {
+  const ip = (process.env.VERCEL && c.req.header('x-real-ip')) || 'local';
+  if (!ip.includes(':')) return ip;
+  // One IPv6 customer holds a whole /64, so count that as one address.
+  const [head = '', tail] = ip.toLowerCase().split('::');
+  const left = head.split(':').filter(Boolean);
+  const right = tail?.split(':').filter(Boolean) ?? [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).join(':');
 }
-export function recordLoginFailure(username: string) {
-  const k = username.toLowerCase();
-  const f = failures.get(k) ?? { n: 0, until: 0 };
-  f.n++;
-  if (f.n >= 5) f.until = Date.now() + Math.min(2 ** (f.n - 5), 300) * 1000;
-  failures.set(k, f);
+
+/** Counts one attempt; returns the seconds to wait if the limit was already used up. */
+async function countAttempt(db: Client, key: string, limit: number, window: number): Promise<number> {
+  const t = now();
+  const rs = await db.execute({
+    sql: `INSERT INTO login_attempts (key, n, resets_at) VALUES (?, 1, ?)
+          ON CONFLICT(key) DO UPDATE SET
+            n = CASE WHEN resets_at <= ? THEN 1 ELSE n + 1 END,
+            resets_at = CASE WHEN resets_at <= ? THEN excluded.resets_at ELSE resets_at END
+          RETURNING n, resets_at`,
+    args: [key, t + window, t, t],
+  });
+  const row = rs.rows[0]!;
+  return Number(row.n) > limit ? Math.max(1, Number(row.resets_at) - t) : 0;
 }
-export function clearLoginFailures(username: string) {
-  failures.delete(username.toLowerCase());
+
+const pairKey = (c: Context, username: string) => `pair:${clientNetwork(c)}:${username.toLowerCase()}`;
+const accountKey = (username: string) => `account:${username.toLowerCase()}`;
+
+/** Call before checking a password. Returns 0, or the seconds this visitor has to wait. */
+export async function loginWait(c: Context, username: string): Promise<number> {
+  const db = await getDb();
+  await db.execute({ sql: `DELETE FROM login_attempts WHERE resets_at <= ?`, args: [now()] });
+  // In this order and stopping at the first refusal: a visitor who is already blocked can't use up the account's limit.
+  return (
+    (await countAttempt(db, `address:${clientNetwork(c)}`, 30, 15 * MINUTES)) ||
+    (await countAttempt(db, pairKey(c, username), 5, 5 * MINUTES)) ||
+    (await countAttempt(db, accountKey(username), 100, 60 * MINUTES))
+  );
+}
+
+/** For the Hack Club callback, where each request makes us call their server. */
+export async function callbackWait(c: Context): Promise<number> {
+  return countAttempt(await getDb(), `callback:${clientNetwork(c)}`, 20, 10 * MINUTES);
+}
+
+/** After a correct password. The address count stays, or an attacker could reset it with an account of their own. */
+export async function clearLoginAttempts(c: Context, username: string) {
+  const db = await getDb();
+  await db.execute({ sql: `DELETE FROM login_attempts WHERE key IN (?, ?)`, args: [pairKey(c, username), accountKey(username)] });
 }

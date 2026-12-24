@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -7,8 +8,8 @@ import { z } from 'zod';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { bookInputSchema, importSchema, ROLES, type ImportResult } from '../shared/types.js';
 import {
-  clearLoginFailures, endSession, isHttps, issueToken, loginBlockedFor, readSession, recordLoginFailure,
-  requireRole, signupOpen, startSession, type SessionUser,
+  callbackWait, clearLoginAttempts, endSession, isHttps, issueToken, loginWait, readSession, requireRole, signupOpen,
+  startSession, type SessionUser,
 } from './auth.js';
 import { bookKey, deleteBookStatements, loadBooks, updateBookStatements, upsertBookStatements } from './books.js';
 import { DatabaseNotConfigured, getDb } from './db.js';
@@ -70,9 +71,13 @@ async function signIn(c: Parameters<typeof startSession>[0], user: SessionUser, 
 const credentials = z.object({
   username: z.string().trim().min(3, 'Username must be at least 3 characters').max(40)
     .regex(/^[a-zA-Z0-9_.-]+$/, 'Username may use letters, digits, _ . -'),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(200),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(200)
+    .refine((p) => Buffer.byteLength(p) <= 72, 'Password is too long (72 bytes at most)'), // bcrypt ignores the rest
   client: z.string().optional(),
 });
+
+/** Compared against when there is no real hash, so the response time doesn't reveal which usernames exist. */
+const NO_ONES_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
 
 app.get('/auth/me', async (c) => {
   const db = await getDb();
@@ -86,8 +91,10 @@ app.get('/auth/me', async (c) => {
 app.post('/auth/register', async (c) => {
   const { username, password, client } = credentials.parse(await body(c));
   const db = await getDb();
-  const hash = await bcrypt.hash(password, 10);
   const open = process.env.ALLOW_SIGNUP === 'true';
+  const closed = { error: open ? 'That username is taken' : 'Sign-up is closed: an account already exists' };
+  if (!(await signupOpen(db))) return c.json(closed, 403); // before the deliberately slow hash
+  const hash = await bcrypt.hash(password, 10);
   // Insert only if signup is open — checked in the same statement, so two first sign-ups can't both win.
   // The first password account is the owner and becomes admin; later ones wait for approval.
   const rs = await db.execute({
@@ -101,36 +108,34 @@ app.post('/auth/register', async (c) => {
     args: [username, hash],
   });
   const row = rs.rows[0];
-  if (!row) {
-    return c.json({ error: open ? 'That username is taken' : 'Sign-up is closed: an account already exists' }, 403);
-  }
+  if (!row) return c.json(closed, 403);
   const name = String(row.username);
   return signIn(c, { id: Number(row.id), username: name, name, role: toRole(row.role) }, client);
 });
 
 app.post('/auth/login', async (c) => {
   const { username, password, client } = z
-    .object({ username: z.string(), password: z.string(), client: z.string().optional() })
+    .object({ username: z.string().max(40), password: z.string().max(200), client: z.string().optional() })
     .parse(await body(c));
-  const wait = loginBlockedFor(username);
+  const wait = await loginWait(c, username);
   if (wait) return c.json({ error: `Too many attempts. Try again in ${wait}s.` }, 429);
   const db = await getDb();
   const rs = await db.execute({ sql: `SELECT id, username, password_hash FROM users WHERE username = ?`, args: [username] });
   const row = rs.rows[0];
   // Hack Club accounts have no password, so none can match.
-  if (!row?.password_hash || !(await bcrypt.compare(password, String(row.password_hash)))) {
-    recordLoginFailure(username);
+  const matches = await bcrypt.compare(password, String(row?.password_hash || NO_ONES_HASH));
+  if (!row?.password_hash || !matches) {
     return c.json({ error: 'Wrong username or password' }, 401);
   }
-  clearLoginFailures(username);
+  await clearLoginAttempts(c, username);
   const user = (await findUser(db, Number(row.id)))!;
   if (user.banned) return c.json({ error: 'This account has been banned' }, 403);
   await db.execute({ sql: `UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?`, args: [user.id] });
   return signIn(c, { id: user.id, username: user.username, name: user.name, role: user.role }, client);
 });
 
-app.post('/auth/logout', (c) => {
-  endSession(c);
+app.post('/auth/logout', async (c) => {
+  await endSession(c);
   return c.json({ ok: true });
 });
 
@@ -165,6 +170,7 @@ app.get('/auth/hackclub/callback', async (c) => {
   if (!state || !nonce || !sameSecret(c.req.query('state') ?? '', state)) return c.redirect('/?auth_error=expired');
   const code = c.req.query('code');
   if (!code) return c.redirect('/?auth_error=denied');
+  if (await callbackWait(c)) return c.redirect('/?auth_error=busy');
 
   let identity;
   try {
@@ -308,7 +314,8 @@ app.get('/sync', async (c) => {
   const [changed, deleted] = await db.batch(
     [
       { sql: `SELECT id FROM books WHERE rev > ? AND rev <= ?`, args: [since, rev] },
-      { sql: `SELECT id FROM deleted_books WHERE rev > ? AND rev <= ?`, args: [since, rev] },
+      // SQLite can give a deleted book's id to a new one; such an id is not deleted any more.
+      { sql: `SELECT id FROM deleted_books WHERE rev > ? AND rev <= ? AND id NOT IN (SELECT id FROM books)`, args: [since, rev] },
     ],
     'read',
   );

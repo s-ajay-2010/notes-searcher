@@ -110,8 +110,9 @@ test('Hack Club sign-in refuses forged or mismatched responses', async () => {
 });
 
 test('Hack Club accounts cannot be entered with a password', async () => {
+  const { username } = await me((await hcSignIn('ident!new')).session);
   for (const password of ['', ' ', 'password-1']) {
-    assert.equal((await send('POST', '/api/auth/login', undefined, { username: 'hc:ident!new', password })).status, 401);
+    assert.equal((await send('POST', '/api/auth/login', undefined, { username, password })).status, 401);
   }
 });
 
@@ -148,6 +149,7 @@ test('a ban cuts off open sessions at once, blocks sign-in, and can be undone', 
   const retry = await hcSignIn('ident!banme');
   assert.deepEqual([retry.location, retry.session], ['/?auth_error=banned', '']);
   await send('PATCH', `/api/admin/users/${id}`, admin, { banned: false, role: 'viewer' });
+  assert.equal(await me(session), null, 'lifting a ban must not revive old sessions');
   assert.equal((await me((await hcSignIn('ident!banme')).session)).role, 'viewer');
 
   const friend = await login('friend');
@@ -178,4 +180,82 @@ test('admin input is validated and writes need a JSON content type', async () =>
   }
   const form = await app.request('http://localhost/api/admin/users/2', { method: 'PATCH', headers: { cookie: admin }, body: 'role=admin' });
   assert.equal(form.status, 415);
+});
+
+test('signing out ends that session on the server, and only that one', async () => {
+  const [a, b] = [await login('owner'), await login('owner')];
+  const token = a.split('=')[1]!;
+  await send('POST', '/api/auth/logout', a);
+  assert.equal(await me(a), null);
+  const bearer = await app.request('http://localhost/api/books', { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(bearer.status, 401);
+  assert.equal((await me(b)).role, 'admin');
+  // the Android app signs out with its Bearer token
+  await app.request('http://localhost/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${b.split('=')[1]}` } });
+  assert.equal(await me(b), null);
+  const stored = (await db.execute(`SELECT token_hash FROM sessions`)).rows.map((r) => String(r.token_hash));
+  assert.ok(!stored.includes(token), 'tokens are stored hashed');
+});
+
+/** Sign-in attempts as Vercel would deliver them from a given address. */
+const guess = (ip: string, username: string, password: string) =>
+  app.request('http://localhost/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: JSON.stringify({ username, password }),
+  });
+async function onVercel(run: () => Promise<void>) {
+  await db.execute(`DELETE FROM login_attempts`);
+  process.env.VERCEL = '1';
+  try { await run(); } finally { delete process.env.VERCEL; await db.execute(`DELETE FROM login_attempts`); }
+}
+
+test('sending many guesses at once gets no more tries than one at a time', () => onVercel(async () => {
+  const wrong = Array.from({ length: 40 }, (_, i) => guess('203.0.113.1', 'owner', `wrong-${i}`));
+  const statuses = (await Promise.all([...wrong, guess('203.0.113.1', 'owner', 'password-1')])).map((r) => r.status);
+  assert.equal(statuses.filter((s) => s !== 429).length, 5);
+}));
+
+test('one address guessing cannot lock the owner out from another', () => onVercel(async () => {
+  for (let i = 0; i < 150; i++) await guess('203.0.113.1', 'owner', 'wrong');
+  for (let i = 0; i < 40; i++) await guess(`2001:db8:1:1::${i}`, 'owner', 'wrong'); // one IPv6 network
+  assert.equal((await guess('203.0.113.1', 'owner', 'password-1')).status, 429);
+  assert.equal((await guess('2001:db8:1:1:9::9', 'owner', 'password-1')).status, 429);
+  assert.equal((await guess('198.51.100.7', 'owner', 'password-1')).status, 200);
+}));
+
+test('oversized usernames are refused and leave nothing behind', async () => {
+  const res = await send('POST', '/api/auth/login', undefined, { username: 'x'.repeat(41), password: 'y' });
+  assert.equal(res.status, 400);
+  assert.equal(Number((await db.execute(`SELECT count(*) AS n FROM login_attempts WHERE length(key) > 120`)).rows[0]!.n), 0);
+});
+
+test('forged callbacks cannot make us call Hack Club without limit', () => onVercel(async () => {
+  const forge = () => app.request('http://localhost/api/auth/hackclub/callback?code=c&state=s', { headers: { cookie: 'ns_hackclub=s.n', 'x-real-ip': '203.0.113.9' } });
+  const all = await Promise.all(Array.from({ length: 25 }, forge));
+  assert.equal(all.filter((r) => r.headers.get('location') === '/?auth_error=busy').length, 5);
+}));
+
+test("a new book that reuses a deleted book's id is not reported as deleted", async () => {
+  const admin = await login('owner');
+  const add = async (t: string) => (await (await send('POST', '/api/books', admin, book(t))).json()).book.id;
+  const { rev } = await (await send('GET', '/api/sync', admin)).json();
+  const first = await add('Short-lived');
+  await send('DELETE', `/api/books/${first}`, admin, {});
+  assert.equal(await add('Successor'), first);
+  const delta = await (await send('GET', `/api/sync?since=${rev}`, admin)).json();
+  assert.deepEqual([delta.deleted.includes(first), delta.books.some((b: { id: number }) => b.id === first)], [false, true]);
+});
+
+test('production refuses any database but its pinned one', async () => {
+  const { databaseConfig } = await import('../server/db.js');
+  const saved = { ...process.env };
+  try {
+    delete process.env.LIBSQL_URL;
+    Object.assign(process.env, { VERCEL: '1', VERCEL_ENV: 'production', STORAGE_TURSO_DATABASE_URL: 'libsql://new.example', STORAGE_TURSO_AUTH_TOKEN: 't' });
+    assert.throws(databaseConfig, /Production needs/);
+    Object.assign(process.env, { TURSO_DATABASE_URL: 'libsql://main.example', TURSO_AUTH_TOKEN: 't' });
+    assert.equal(databaseConfig().url, 'libsql://main.example');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
 });

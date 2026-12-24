@@ -150,7 +150,7 @@ function Main({ user, onSignOut }: { user: NonNullable<Me['user']>; onSignOut: (
       <div className="layout">
         <Sidebar books={books ?? []} filter={filter} onChange={(f) => (setFilter(f), setManaging(false))} />
         <main className="content">
-          {managing && <AdminPanel myId={user.id} onNotice={setToast} />}
+          {isAdmin && managing && <AdminPanel myId={user.id} onNotice={setToast} />}
           {loadError && <div className="banner error">{loadError}</div>}
           {books === null && !loadError && <p className="muted">Loading books…</p>}
           {books !== null && !managing &&

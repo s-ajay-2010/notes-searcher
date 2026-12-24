@@ -23,8 +23,10 @@ export function AdminPanel({ myId, onNotice }: { myId: number; onNotice: (messag
   useEffect(load, [load]);
 
   async function change(u: AdminUser, patch: { role?: Role; banned?: boolean }) {
-    if (patch.role === 'admin' && !confirm(`Make ${u.name} an admin? They will be able to manage every user, including you.`)) return;
-    if (patch.banned && !confirm(`Ban ${u.name}? They lose all access immediately and can't sign in again until unbanned.`)) return;
+    // Display names are chosen by their owner, so the question also shows something that can't be imitated.
+    const who = `${u.name} (${u.email || u.hackclubId || u.username})`;
+    if (patch.role === 'admin' && !confirm(`Make ${who} an admin? They will be able to manage every user, including you.`)) return;
+    if (patch.banned && !confirm(`Ban ${who}? They lose all access immediately and can't sign in again until unbanned.`)) return;
     setBusyId(u.id);
     try {
       const { user } = await api.changeUser(u.id, patch);
