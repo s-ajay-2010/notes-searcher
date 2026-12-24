@@ -6,22 +6,27 @@ import type { Filter } from './Sidebar';
 interface Props {
   books: Book[];
   filter: Filter;
+  canEdit: boolean;
   onEdit: (b: Book) => void;
   onDelete: (b: Book) => void;
   onAdd: () => void;
   onImport: () => void;
 }
 
-export function Library({ books, filter, onEdit, onDelete, onAdd, onImport }: Props) {
+export function Library({ books, filter, canEdit, onEdit, onDelete, onAdd, onImport }: Props) {
   if (books.length === 0) {
     return (
       <div className="empty">
         <h2>{filter.exam ? `No ${filter.subject ?? ''} books under ${filter.exam} yet` : 'No books yet'}</h2>
-        <p className="muted">Add a book with its chapters, or import a JSON file.</p>
-        <div className="row">
-          <button className="btn primary" onClick={onAdd}>+ Add book</button>
-          <button className="btn" onClick={onImport}>Import JSON</button>
-        </div>
+        {canEdit && (
+          <>
+            <p className="muted">Add a book with its chapters, or import a JSON file.</p>
+            <div className="row">
+              <button className="btn primary" onClick={onAdd}>+ Add book</button>
+              <button className="btn" onClick={onImport}>Import JSON</button>
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -47,7 +52,7 @@ export function Library({ books, filter, onEdit, onDelete, onAdd, onImport }: Pr
                   </h3>
                   <div className="book-grid">
                     {sub.books.map((b) => (
-                      <BookCard key={b.id} book={b} onEdit={() => onEdit(b)} onDelete={() => onDelete(b)} />
+                      <BookCard key={b.id} book={b} canEdit={canEdit} onEdit={() => onEdit(b)} onDelete={() => onDelete(b)} />
                     ))}
                   </div>
                 </div>
@@ -61,7 +66,7 @@ export function Library({ books, filter, onEdit, onDelete, onAdd, onImport }: Pr
 
 const PREVIEW = 6;
 
-function BookCard({ book, onEdit, onDelete }: { book: Book; onEdit: () => void; onDelete: () => void }) {
+function BookCard({ book, canEdit, onEdit, onDelete }: { book: Book; canEdit: boolean; onEdit: () => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   const chapters = open ? book.chapters : book.chapters.slice(0, PREVIEW);
   return (
@@ -71,10 +76,12 @@ function BookCard({ book, onEdit, onDelete }: { book: Book; onEdit: () => void; 
           <h4>{bookShortTitle(book)}</h4>
           <div className="muted small">{bookMeta(book)}</div>
         </div>
-        <div className="card-actions">
-          <button className="icon-btn" onClick={onEdit} aria-label={`Edit ${book.title}`} title="Edit">✎</button>
-          <button className="icon-btn danger" onClick={onDelete} aria-label={`Delete ${book.title}`} title="Delete">🗑</button>
-        </div>
+        {canEdit && (
+          <div className="card-actions">
+            <button className="icon-btn" onClick={onEdit} aria-label={`Edit ${book.title}`} title="Edit">✎</button>
+            <button className="icon-btn danger" onClick={onDelete} aria-label={`Delete ${book.title}`} title="Delete">🗑</button>
+          </div>
+        )}
       </header>
       {book.chapters.length === 0 ? (
         <p className="muted small">No chapters listed.</p>

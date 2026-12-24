@@ -37,8 +37,14 @@ const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS users (
      id INTEGER PRIMARY KEY,
      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-     password_hash TEXT NOT NULL,
-     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+     password_hash TEXT NOT NULL,              -- '' for Hack Club accounts, which have no password
+     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     role TEXT NOT NULL DEFAULT 'pending',
+     banned_at TEXT,
+     display_name TEXT NOT NULL DEFAULT '',
+     email TEXT NOT NULL DEFAULT '',
+     hackclub_id TEXT,
+     last_login_at TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS books (
      id INTEGER PRIMARY KEY,
@@ -110,6 +116,25 @@ async function migrate(db: Client) {
   const cols = (await db.execute(`PRAGMA table_info(books)`)).rows.map((r) => String(r.name));
   if (!cols.includes('rev')) await db.execute(`ALTER TABLE books ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
   await db.execute(`CREATE INDEX IF NOT EXISTS books_rev ON books(rev)`);
+
+  const userCols = (await db.execute(`PRAGMA table_info(users)`)).rows.map((r) => String(r.name));
+  if (!userCols.includes('role')) {
+    // One transaction: accounts from before roles existed must never be left without one. The first account
+    // is the owner; any others (ALLOW_SIGNUP) keep the full book access they had.
+    await db.batch(
+      [
+        `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'pending'`,
+        `ALTER TABLE users ADD COLUMN banned_at TEXT`,
+        `ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE users ADD COLUMN hackclub_id TEXT`,
+        `ALTER TABLE users ADD COLUMN last_login_at TEXT`,
+        `UPDATE users SET role = CASE WHEN id = (SELECT min(id) FROM users) THEN 'admin' ELSE 'editor' END`,
+      ],
+      'write',
+    );
+  }
+  await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS users_hackclub ON users(hackclub_id)`);
 }
 
 let ready: Promise<Client> | undefined;

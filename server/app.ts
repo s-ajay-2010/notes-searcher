@@ -4,20 +4,28 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
-import { bookInputSchema, importSchema, type ImportResult } from '../shared/types.js';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { bookInputSchema, importSchema, ROLES, type ImportResult } from '../shared/types.js';
 import {
-  clearLoginFailures, endSession, issueToken, loginBlockedFor, readSession, recordLoginFailure,
-  requireAuth, signupOpen, startSession, type SessionUser,
+  clearLoginFailures, endSession, isHttps, issueToken, loginBlockedFor, readSession, recordLoginFailure,
+  requireRole, signupOpen, startSession, type SessionUser,
 } from './auth.js';
 import { bookKey, deleteBookStatements, loadBooks, updateBookStatements, upsertBookStatements } from './books.js';
 import { DatabaseNotConfigured, getDb } from './db.js';
+import { authorizeUrl, exchangeCode, hackclubConfig, newFlow, sameSecret } from './hackclub.js';
 import { search } from './search.js';
+import { changeUser, findUser, listUsers, toRole, upsertHackClubUser } from './users.js';
 
 type Env = { Variables: { user: SessionUser } };
 
 export const app = new Hono<Env>().basePath('/api');
 
 app.use(secureHeaders());
+// Answers depend on who is asking: nothing in between may keep a copy.
+app.use(async (c, next) => {
+  await next();
+  c.header('Cache-Control', 'no-store');
+});
 app.use(bodyLimit({ maxSize: 5 * 1024 * 1024, onError: (c) => c.json({ error: 'Request too large (max 5 MB)' }, 413) }));
 
 // Writes must be JSON. Cross-site HTML forms can't send that content type, and the session cookie is
@@ -71,6 +79,7 @@ app.get('/auth/me', async (c) => {
   return c.json({
     user: await readSession(c),
     signupOpen: await signupOpen(db),
+    hackclub: hackclubConfig() !== null,
   });
 });
 
@@ -80,18 +89,23 @@ app.post('/auth/register', async (c) => {
   const hash = await bcrypt.hash(password, 10);
   const open = process.env.ALLOW_SIGNUP === 'true';
   // Insert only if signup is open — checked in the same statement, so two first sign-ups can't both win.
+  // The first password account is the owner and becomes admin; later ones wait for approval.
   const rs = await db.execute({
     sql: open
-      ? `INSERT OR IGNORE INTO users (username, password_hash) VALUES (?, ?) RETURNING id, username`
-      : `INSERT INTO users (username, password_hash) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)
-         RETURNING id, username`,
+      ? `INSERT OR IGNORE INTO users (username, password_hash, role)
+         SELECT ?, ?, CASE WHEN EXISTS (SELECT 1 FROM users WHERE password_hash <> '') THEN 'pending' ELSE 'admin' END
+         RETURNING id, username, role`
+      : `INSERT INTO users (username, password_hash, role)
+         SELECT ?, ?, 'admin' WHERE NOT EXISTS (SELECT 1 FROM users WHERE password_hash <> '')
+         RETURNING id, username, role`,
     args: [username, hash],
   });
   const row = rs.rows[0];
   if (!row) {
     return c.json({ error: open ? 'That username is taken' : 'Sign-up is closed: an account already exists' }, 403);
   }
-  return signIn(c, { id: Number(row.id), username: String(row.username) }, client);
+  const name = String(row.username);
+  return signIn(c, { id: Number(row.id), username: name, name, role: toRole(row.role) }, client);
 });
 
 app.post('/auth/login', async (c) => {
@@ -103,12 +117,16 @@ app.post('/auth/login', async (c) => {
   const db = await getDb();
   const rs = await db.execute({ sql: `SELECT id, username, password_hash FROM users WHERE username = ?`, args: [username] });
   const row = rs.rows[0];
-  if (!row || !(await bcrypt.compare(password, String(row.password_hash)))) {
+  // Hack Club accounts have no password, so none can match.
+  if (!row?.password_hash || !(await bcrypt.compare(password, String(row.password_hash)))) {
     recordLoginFailure(username);
     return c.json({ error: 'Wrong username or password' }, 401);
   }
   clearLoginFailures(username);
-  return signIn(c, { id: Number(row.id), username: String(row.username) }, client);
+  const user = (await findUser(db, Number(row.id)))!;
+  if (user.banned) return c.json({ error: 'This account has been banned' }, 403);
+  await db.execute({ sql: `UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?`, args: [user.id] });
+  return signIn(c, { id: user.id, username: user.username, name: user.name, role: user.role }, client);
 });
 
 app.post('/auth/logout', (c) => {
@@ -116,18 +134,76 @@ app.post('/auth/logout', (c) => {
   return c.json({ ok: true });
 });
 
-// ---------- everything below needs an account ----------
+// ---------- Sign in with Hack Club ----------
 
-app.use('/books/*', requireAuth);
-app.use('/books', requireAuth);
-app.use('/search', requireAuth);
-app.use('/import', requireAuth);
-app.use('/export', requireAuth);
-app.use('/sync', requireAuth);
+const FLOW_COOKIE = 'ns_hackclub';
+const FLOW_PATH = '/api/auth/hackclub';
+
+/** The address registered with Hack Club. APP_URL is needed wherever the server can't tell its public address. */
+function callbackUrl(requestUrl: string): string {
+  const production = process.env.VERCEL_ENV === 'production' && process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  const base = process.env.APP_URL || (production ? `https://${production}` : new URL(requestUrl).origin);
+  return new URL(`${FLOW_PATH}/callback`, base).href;
+}
+
+app.get('/auth/hackclub', (c) => {
+  const cfg = hackclubConfig();
+  if (!cfg) return c.redirect('/?auth_error=unavailable');
+  const flow = newFlow();
+  setCookie(c, FLOW_COOKIE, `${flow.state}.${flow.nonce}`, {
+    httpOnly: true, secure: isHttps(c), sameSite: 'Lax', path: FLOW_PATH, maxAge: 600,
+  });
+  return c.redirect(authorizeUrl(cfg, callbackUrl(c.req.url), flow));
+});
+
+/** Always ends in a redirect to our own page; `auth_error` is one of a few fixed codes the UI explains. */
+app.get('/auth/hackclub/callback', async (c) => {
+  const cfg = hackclubConfig();
+  if (!cfg) return c.redirect('/?auth_error=unavailable');
+  const [state, nonce] = (getCookie(c, FLOW_COOKIE) ?? '').split('.');
+  deleteCookie(c, FLOW_COOKIE, { path: FLOW_PATH });
+  if (!state || !nonce || !sameSecret(c.req.query('state') ?? '', state)) return c.redirect('/?auth_error=expired');
+  const code = c.req.query('code');
+  if (!code) return c.redirect('/?auth_error=denied');
+
+  let identity;
+  try {
+    identity = await exchangeCode(cfg, callbackUrl(c.req.url), code, nonce);
+  } catch (err) {
+    console.error('[hackclub] sign-in failed:', err instanceof Error ? err.message : err);
+    return c.redirect('/?auth_error=failed');
+  }
+  const user = await upsertHackClubUser(await getDb(), identity);
+  if (user.banned) return c.redirect('/?auth_error=banned');
+  await startSession(c, user);
+  return c.redirect('/');
+});
+
+// ---------- permissions: everything below needs an account with the right role ----------
+
+for (const path of ['/books', '/books/*', '/search', '/export', '/sync']) app.on('GET', path, requireRole('viewer'));
+for (const path of ['/books', '/books/*', '/import']) app.on(['POST', 'PUT', 'DELETE'], path, requireRole('editor'));
+app.use('/admin/*', requireRole('admin'));
+
+app.get('/admin/users', async (c) => c.json({ users: await listUsers(await getDb()) }));
+
+app.patch('/admin/users/:id', async (c) => {
+  const id = idParam(c.req.param('id'));
+  const change = z
+    .strictObject({ role: z.enum(ROLES).optional(), banned: z.boolean().optional() })
+    .refine((v) => v.role !== undefined || v.banned !== undefined, 'Nothing to change')
+    .parse(await body(c));
+  const actor = c.get('user');
+  if (id === actor.id) return c.json({ error: "You can't change your own access. Ask another admin." }, 400);
+  const db = await getDb();
+  if (!(await changeUser(db, actor.id, id, change))) return c.json({ error: 'User not found' }, 404);
+  console.log(`[admin] user ${actor.id} changed user ${id}: ${JSON.stringify(change)}`);
+  return c.json({ user: await findUser(db, id) });
+});
 
 const idParam = (raw: string) => {
   const id = Number(raw);
-  if (!Number.isInteger(id) || id <= 0) throw new HTTPException(400, { message: 'Bad book id' });
+  if (!Number.isInteger(id) || id <= 0) throw new HTTPException(400, { message: 'Bad id' });
   return id;
 };
 

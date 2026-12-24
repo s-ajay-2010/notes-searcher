@@ -1,0 +1,72 @@
+import type { Client, Row } from '@libsql/client';
+import { ROLES, type AdminUser, type Role } from '../shared/model.js';
+import type { HackClubIdentity } from './hackclub.js';
+
+export const hasRole = (role: Role, min: Role) => ROLES.indexOf(role) >= ROLES.indexOf(min);
+
+/** Anything unexpected in the column counts as no access. */
+export const toRole = (v: unknown): Role => ROLES.find((r) => r === v) ?? 'pending';
+
+const COLUMNS = `id, username, display_name, email, role, banned_at, hackclub_id, created_at, last_login_at`;
+
+function rowToUser(r: Row): AdminUser {
+  return {
+    id: Number(r.id),
+    username: String(r.username),
+    name: String(r.display_name || r.username),
+    email: String(r.email ?? ''),
+    role: toRole(r.role),
+    banned: r.banned_at !== null,
+    provider: r.hackclub_id === null ? 'password' : 'hackclub',
+    hackclubId: r.hackclub_id === null ? null : String(r.hackclub_id),
+    createdAt: String(r.created_at),
+    lastLoginAt: r.last_login_at === null ? null : String(r.last_login_at),
+  };
+}
+
+export async function listUsers(db: Client): Promise<AdminUser[]> {
+  // People waiting for approval first, banned last.
+  const rs = await db.execute(
+    `SELECT ${COLUMNS} FROM users ORDER BY banned_at IS NOT NULL, role <> 'pending', created_at DESC, id DESC`,
+  );
+  return rs.rows.map(rowToUser);
+}
+
+export async function findUser(db: Client, id: number): Promise<AdminUser | null> {
+  const rs = await db.execute({ sql: `SELECT ${COLUMNS} FROM users WHERE id = ?`, args: [id] });
+  return rs.rows[0] ? rowToUser(rs.rows[0]) : null;
+}
+
+/**
+ * Finds or creates the account for a Hack Club identity, matched only on its permanent id (never on email,
+ * which could hand someone else's account over). New accounts start as `pending`: no access until approved.
+ * The username contains characters password sign-up refuses, so the two can never collide.
+ */
+export async function upsertHackClubUser(db: Client, who: HackClubIdentity): Promise<AdminUser> {
+  const rs = await db.execute({
+    sql: `INSERT INTO users (username, password_hash, display_name, email, role, hackclub_id, last_login_at)
+          VALUES (?, '', ?, ?, 'pending', ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(hackclub_id) DO UPDATE SET
+            display_name = excluded.display_name, email = excluded.email, last_login_at = CURRENT_TIMESTAMP
+          RETURNING ${COLUMNS}`,
+    args: [`hc:${who.sub}`, who.name, who.email, who.sub],
+  });
+  return rowToUser(rs.rows[0]!);
+}
+
+/**
+ * Changes someone's role or ban. Both rules live in the statement itself, so they hold even when two admins
+ * act at the same moment: the actor must still be an active admin, and nobody can change their own account.
+ * Together they guarantee at least one active admin always remains.
+ */
+export async function changeUser(db: Client, actorId: number, id: number, change: { role?: Role; banned?: boolean }): Promise<boolean> {
+  const rs = await db.execute({
+    sql: `UPDATE users SET
+            role = coalesce(?, role),
+            banned_at = CASE ? WHEN 1 THEN coalesce(banned_at, CURRENT_TIMESTAMP) WHEN 0 THEN NULL ELSE banned_at END
+          WHERE id = ? AND id <> ?
+            AND EXISTS (SELECT 1 FROM users a WHERE a.id = ? AND a.role = 'admin' AND a.banned_at IS NULL)`,
+    args: [change.role ?? null, change.banned === undefined ? null : Number(change.banned), id, actorId, actorId],
+  });
+  return rs.rowsAffected === 1;
+}

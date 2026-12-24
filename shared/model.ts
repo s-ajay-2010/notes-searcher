@@ -9,6 +9,27 @@ export const EXAM_GROUPS: { label: string; exams: Exam[] }[] = [
   { label: 'JEE', exams: ['JEE Main', 'JEE Advanced', 'JEE PYQs'] },
 ];
 
+/**
+ * What an account may do; each level includes the ones before it.
+ * pending: nothing yet · viewer: see and search · editor: also add, edit, delete, import · admin: also manage users
+ */
+export const ROLES = ['pending', 'viewer', 'editor', 'admin'] as const;
+export type Role = (typeof ROLES)[number];
+
+/** A user as the admin panel sees them. */
+export interface AdminUser {
+  id: number;
+  username: string;
+  name: string;
+  email: string;
+  role: Role;
+  banned: boolean;
+  provider: 'password' | 'hackclub';
+  hackclubId: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
 /** What a client sends to create/import a book. Chapters may be strings or `{ title }` objects. */
 export interface BookInput {
   exam: string;
