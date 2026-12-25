@@ -24,8 +24,7 @@ export interface AdminUser {
   email: string;
   role: Role;
   banned: boolean;
-  provider: 'password' | 'hackclub';
-  hackclubId: string | null;
+  hackclubId: string;
   createdAt: string;
   lastLoginAt: string | null;
 }

@@ -55,6 +55,7 @@ const claimsSchema = z.object({
   sub: z.string().min(1).max(200),
   name: z.string().nullish(),
   email: z.string().nullish(),
+  email_verified: z.boolean().nullish(),
 });
 
 /**
@@ -85,6 +86,6 @@ export async function exchangeCode(cfg: Config, redirectUri: string, code: strin
   if (claims.exp < Date.now() / 1000 - 30) throw new Error('ID token has expired');
   if (!sameSecret(claims.nonce, nonce)) throw new Error('ID token nonce does not match');
 
-  const email = claims.email?.trim().slice(0, 320) ?? '';
+  const email = (claims.email_verified ? claims.email : null)?.trim().slice(0, 320) ?? '';
   return { sub: claims.sub, email, name: claims.name?.trim().slice(0, 100) || email || claims.sub };
 }

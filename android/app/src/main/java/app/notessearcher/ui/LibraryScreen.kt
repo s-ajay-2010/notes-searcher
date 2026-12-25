@@ -148,7 +148,7 @@ fun LibraryScreen(vm: AppViewModel) {
                             onClick = { menuOpen = false; importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                         )
                         DropdownMenuItem(
-                            text = { Text("Sign out ${session?.username ?: ""}") },
+                            text = { Text("Sign out ${session?.name ?: ""}") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, null) },
                             onClick = { menuOpen = false; vm.signOut() },
                         )

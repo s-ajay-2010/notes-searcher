@@ -1,5 +1,8 @@
 package app.notessearcher.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,18 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,43 +28,31 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.notessearcher.BuildConfig
-import app.notessearcher.data.ApiException
-import app.notessearcher.data.Repository
 import kotlinx.coroutines.launch
-import java.io.IOException
 
+/** Signing in happens in the browser with Hack Club; [busy] and [error] are about the return from it. */
 @Composable
-fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, expired: Boolean) {
+fun LoginScreen(presetServer: String?, expired: Boolean, busy: Boolean, error: String?, begin: suspend (String) -> String) {
     var server by remember { mutableStateOf(presetServer ?: BuildConfig.DEFAULT_SERVER) }
-    var username by remember { mutableStateOf(presetUser ?: "") }
-    val password = rememberTextFieldState()
     var showServer by remember { mutableStateOf(false) }
-    var signupOpen by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var startError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
-    LaunchedEffect(server) { signupOpen = repo.signupOpen(server) }
-
-    fun submit(register: Boolean) {
-        busy = true
-        error = null
+    fun signIn() {
+        startError = null
         scope.launch {
             try {
-                repo.signIn(server, username, password.text.toString(), register)
-            } catch (e: ApiException) {
-                error = e.message
-            } catch (e: IOException) {
-                error = "Can't reach the server. Check your connection."
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(begin(server))))
             } catch (e: IllegalArgumentException) {
-                error = e.message
-            } finally {
-                busy = false
+                startError = e.message
+            } catch (e: ActivityNotFoundException) {
+                startError = "No browser found to sign in with."
             }
         }
     }
@@ -82,23 +70,9 @@ fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, ex
             Column(Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Notes Searcher", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    when {
-                        expired -> "Your session expired. Sign in again; changes made on this phone are kept."
-                        signupOpen -> "No account exists on this server yet — the first sign-up becomes the only account."
-                        else -> "Sign in with the account you use on the website."
-                    },
+                    if (expired) "Your session ended. Sign in again with the same account and changes made on this phone are kept."
+                    else "Sign in with Hack Club. Your browser opens, then brings you back here.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = username, onValueChange = { username = it }, label = { Text("Username") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                )
-                OutlinedSecureTextField(
-                    state = password,
-                    label = { Text("Password") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 if (showServer) {
                     OutlinedTextField(
@@ -107,20 +81,9 @@ fun LoginScreen(repo: Repository, presetServer: String?, presetUser: String?, ex
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(
-                    onClick = { submit(register = false) },
-                    enabled = !busy && username.isNotBlank() && password.text.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (busy) CircularProgressIndicator(Modifier.padding(2.dp), strokeWidth = 2.dp) else Text("Sign in")
-                }
-                if (signupOpen) {
-                    TextButton(
-                        onClick = { submit(register = true) },
-                        enabled = !busy && username.isNotBlank() && password.text.length >= 8,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Create the account instead (password: 8+ characters)") }
+                (startError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Button(onClick = ::signIn, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    if (busy) CircularProgressIndicator(Modifier.padding(2.dp), strokeWidth = 2.dp) else Text("Sign in with Hack Club")
                 }
                 TextButton(onClick = { showServer = !showServer }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                     Text(if (showServer) "Hide server" else "Server: ${server.removePrefix("https://")}")

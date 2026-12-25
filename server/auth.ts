@@ -58,13 +58,16 @@ export async function endSession(c: Context) {
   deleteCookie(c, COOKIE, { path: '/' });
 }
 
-/** Looked up on every request, so sign-out, a ban or a role change applies immediately. */
+/**
+ * Looked up on every request, so sign-out, a ban or a role change applies immediately. Accounts from when the
+ * site had passwords (no Hack Club id) no longer count.
+ */
 export async function readSession(c: Context): Promise<SessionUser | null> {
   const token = sentToken(c);
   if (!token) return null;
   const rs = await (await getDb()).execute({
     sql: `SELECT u.id, u.username, u.display_name, u.role FROM sessions s JOIN users u ON u.id = s.user_id
-          WHERE s.token_hash = ? AND s.expires_at > ? AND u.banned_at IS NULL`,
+          WHERE s.token_hash = ? AND s.expires_at > ? AND u.banned_at IS NULL AND u.hackclub_id IS NOT NULL`,
     args: [hashToken(token), now()],
   });
   const row = rs.rows[0];
@@ -84,17 +87,7 @@ export const requireRole = (min: Role) => async (c: Context, next: Next) => {
   await next();
 };
 
-/** Password sign-up creates the owner's account and then closes for good, unless ALLOW_SIGNUP=true. */
-export async function signupOpen(db: Client): Promise<boolean> {
-  if (process.env.ALLOW_SIGNUP === 'true') return true;
-  const rs = await db.execute(`SELECT EXISTS (SELECT 1 FROM users WHERE password_hash <> '') AS taken`);
-  return Number(rs.rows[0]!.taken) === 0;
-}
-
-// ---------- password guessing ----------
-// Every attempt is counted before its password is checked, in the database, so neither sending many at once
-// nor reaching another server instance gets extra guesses. The tight limits belong to the guesser's own
-// address; the one per account is loose, because anyone can use it up and that keeps its owner out too.
+// ---------- request limits ----------
 
 const MINUTES = 60;
 
@@ -125,28 +118,42 @@ async function countAttempt(db: Client, key: string, limit: number, window: numb
   return Number(row.n) > limit ? Math.max(1, Number(row.resets_at) - t) : 0;
 }
 
-const pairKey = (c: Context, username: string) => `pair:${clientNetwork(c)}:${username.toLowerCase()}`;
-const accountKey = (username: string) => `account:${username.toLowerCase()}`;
-
-/** Call before checking a password. Returns 0, or the seconds this visitor has to wait. */
-export async function loginWait(c: Context, username: string): Promise<number> {
+/**
+ * Limits the anonymous requests that finish a sign-in: each one makes us call Hack Club or look up a code.
+ * Counted in the database, so sending many at once or reaching another server instance gains nothing.
+ */
+export async function signInWait(c: Context): Promise<number> {
   const db = await getDb();
   await db.execute({ sql: `DELETE FROM login_attempts WHERE resets_at <= ?`, args: [now()] });
-  // In this order and stopping at the first refusal: a visitor who is already blocked can't use up the account's limit.
-  return (
-    (await countAttempt(db, `address:${clientNetwork(c)}`, 30, 15 * MINUTES)) ||
-    (await countAttempt(db, pairKey(c, username), 5, 5 * MINUTES)) ||
-    (await countAttempt(db, accountKey(username), 100, 60 * MINUTES))
-  );
+  return countAttempt(db, `signin:${clientNetwork(c)}`, 20, 10 * MINUTES);
 }
 
-/** For the Hack Club callback, where each request makes us call their server. */
-export async function callbackWait(c: Context): Promise<number> {
-  return countAttempt(await getDb(), `callback:${clientNetwork(c)}`, 20, 10 * MINUTES);
-}
+// ---------- signing in the Android app ----------
+// The app opens the browser with a challenge (the SHA-256 of a secret it keeps). After Hack Club, the browser
+// hands the app a one-time code, which is only worth a session together with that secret. Another app that
+// catches the code can't use it.
 
-/** After a correct password. The address count stays, or an attacker could reset it with an account of their own. */
-export async function clearLoginAttempts(c: Context, username: string) {
+export const APP_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+
+export async function issueAppCode(userId: number, challenge: string): Promise<string> {
   const db = await getDb();
-  await db.execute({ sql: `DELETE FROM login_attempts WHERE key IN (?, ?)`, args: [pairKey(c, username), accountKey(username)] });
+  const code = randomBytes(32).toString('base64url');
+  await db.batch(
+    [
+      { sql: `DELETE FROM app_codes WHERE expires_at <= ?`, args: [now()] },
+      { sql: `INSERT INTO app_codes (code_hash, challenge, user_id, expires_at) VALUES (?, ?, ?, ?)`, args: [hashToken(code), challenge, userId, now() + 5 * MINUTES] },
+    ],
+    'write',
+  );
+  return code;
+}
+
+/** Uses up the code whether or not the secret is right; returns the user id when it is. */
+export async function redeemAppCode(code: string, verifier: string): Promise<number | null> {
+  const rs = await (await getDb()).execute({
+    sql: `DELETE FROM app_codes WHERE code_hash = ? RETURNING challenge, user_id, expires_at`,
+    args: [hashToken(code)],
+  });
+  const row = rs.rows[0];
+  return row && Number(row.expires_at) > now() && row.challenge === hashToken(verifier) ? Number(row.user_id) : null;
 }

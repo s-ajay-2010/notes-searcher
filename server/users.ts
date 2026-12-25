@@ -17,17 +17,16 @@ function rowToUser(r: Row): AdminUser {
     email: String(r.email ?? ''),
     role: toRole(r.role),
     banned: r.banned_at !== null,
-    provider: r.hackclub_id === null ? 'password' : 'hackclub',
-    hackclubId: r.hackclub_id === null ? null : String(r.hackclub_id),
+    hackclubId: String(r.hackclub_id ?? ''),
     createdAt: String(r.created_at),
     lastLoginAt: r.last_login_at === null ? null : String(r.last_login_at),
   };
 }
 
 export async function listUsers(db: Client): Promise<AdminUser[]> {
-  // People waiting for approval first, banned last.
+  // People waiting for approval first, banned last. Accounts from when the site had passwords can't be used any more.
   const rs = await db.execute(
-    `SELECT ${COLUMNS} FROM users ORDER BY banned_at IS NOT NULL, role <> 'pending', created_at DESC, id DESC`,
+    `SELECT ${COLUMNS} FROM users WHERE hackclub_id IS NOT NULL ORDER BY banned_at IS NOT NULL, role <> 'pending', created_at DESC, id DESC`,
   );
   return rs.rows.map(rowToUser);
 }
@@ -40,8 +39,7 @@ export async function findUser(db: Client, id: number): Promise<AdminUser | null
 /**
  * Finds or creates the account for a Hack Club identity, matched only on its permanent id (never on email,
  * which could hand someone else's account over). New accounts start as `pending`: no access until approved.
- * The username contains a colon, which password sign-up refuses, so the two can never collide. The id is
- * hex-encoded there because usernames ignore letter case and ids may not.
+ * The id is hex-encoded in the username because usernames ignore letter case and ids may not.
  */
 export async function upsertHackClubUser(db: Client, who: HackClubIdentity): Promise<AdminUser> {
   const rs = await db.execute({
@@ -52,7 +50,23 @@ export async function upsertHackClubUser(db: Client, who: HackClubIdentity): Pro
           RETURNING ${COLUMNS}`,
     args: [`hc:${Buffer.from(who.sub).toString('hex')}`, who.name, who.email, who.sub],
   });
-  return rowToUser(rs.rows[0]!);
+  const user = rowToUser(rs.rows[0]!);
+  return (await claimAdmin(db, user)) ? { ...user, role: 'admin' } : user;
+}
+
+/**
+ * How the site gets its first admin: whoever signs in with the address in ADMIN_EMAIL, which only the site's
+ * owner can set. It works only while there is no active admin, so it can't undo a later decision by one.
+ */
+async function claimAdmin(db: Client, user: AdminUser): Promise<boolean> {
+  const owner = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  if (!owner || user.email.toLowerCase() !== owner || user.banned || user.role === 'admin') return false;
+  const rs = await db.execute({
+    sql: `UPDATE users SET role = 'admin' WHERE id = ? AND NOT EXISTS (
+            SELECT 1 FROM users WHERE role = 'admin' AND banned_at IS NULL AND hackclub_id IS NOT NULL)`,
+    args: [user.id],
+  });
+  return rs.rowsAffected === 1;
 }
 
 /**
@@ -65,8 +79,8 @@ export async function changeUser(db: Client, actorId: number, id: number, change
     sql: `UPDATE users SET
             role = coalesce(?, role),
             banned_at = CASE ? WHEN 1 THEN coalesce(banned_at, CURRENT_TIMESTAMP) WHEN 0 THEN NULL ELSE banned_at END
-          WHERE id = ? AND id <> ?
-            AND EXISTS (SELECT 1 FROM users a WHERE a.id = ? AND a.role = 'admin' AND a.banned_at IS NULL)`,
+          WHERE id = ? AND id <> ? AND hackclub_id IS NOT NULL
+            AND EXISTS (SELECT 1 FROM users a WHERE a.id = ? AND a.role = 'admin' AND a.banned_at IS NULL AND a.hackclub_id IS NOT NULL)`,
     args: [change.role ?? null, change.banned === undefined ? null : Number(change.banned), id, actorId, actorId],
   });
   // A banned user is refused by the ban itself; this keeps old sessions from coming back when it is lifted.

@@ -7,9 +7,8 @@ Physics I–IV, Mathematics I–IV).
 - **Search** – full-text across chapter titles, book titles and subjects (FTS5, stemming, prefix matching, so
   `thermo physics` finds *Thermodynamics* in Physics Vol IV), with a typo-tolerant fallback (`elipse` → *Ellipse*).
 - **Add / edit / delete** books in the UI, or **import** any number of JSON files (drag and drop), or paste JSON.
-- **Accounts and roles** – every page and API call needs a sign-in, with **Hack Club** or a password. The first
-  password account is the owner and becomes admin; password sign-up then closes. Hack Club accounts start with
-  no access until an admin approves them (see below).
+- **Accounts and roles** – every page and API call needs a sign-in with **Hack Club**. New accounts have no access until
+  an admin approves them (see below).
 
 ## Who can do what
 
@@ -27,9 +26,11 @@ are already signed in. Admins can't change their own access, so there is always 
 ### Sign in with Hack Club
 
 Create an app at [auth.hackclub.com](https://auth.hackclub.com) with the scopes `openid profile email` and the redirect
-URI `https://<your site>/api/auth/hackclub/callback`, then set `HACKCLUB_CLIENT_ID`, `HACKCLUB_CLIENT_SECRET` and
-`APP_URL` (`https://<your site>`, no slash at the end) and redeploy. The button appears once the first two are set. The
-Android app signs in with a username and password only.
+URI `https://<your site>/api/auth/hackclub/callback`. Set `HACKCLUB_CLIENT_ID`, `HACKCLUB_CLIENT_SECRET`, `APP_URL`
+(`https://<your site>`, no slash at the end) and `ADMIN_EMAIL` (your own Hack Club account's email), then redeploy.
+
+While the site has no admin, whoever signs in with `ADMIN_EMAIL` becomes the admin. After that it does nothing. The Android
+app signs in the same way, through the browser.
 
 ## Android app
 
@@ -44,7 +45,7 @@ that touches `android/` (no local Android SDK needed).
   (`GET /api/sync?since=<revision>` — an up-to-date check is a ~50-byte response).
 - **Offline-safe.** With no connection the changes wait in the queue (shown as "N changes waiting to upload") and a
   background job sends them when the network returns, even if the app is closed.
-- Signs in with the same password account as the website (token auth); JSON import works too.
+- Signs in with Hack Club, like the website; JSON import works too.
 
 ### Signing the Android app
 
@@ -119,8 +120,9 @@ All under `/api`; everything except `/auth/*` needs the session (cookie, or `Aut
 
 | Method | Path | |
 | --- | --- | --- |
-| GET | `/auth/me` | current user, whether sign-up is open |
-| POST | `/auth/register`, `/auth/login`, `/auth/logout` | `{ username, password }` |
+| GET | `/auth/me` | current user, whether sign-in is set up |
+| POST | `/auth/logout` | ends this session |
+| POST | `/auth/app` | Android: `{ code, verifier }` → session token |
 | GET | `/auth/hackclub` | starts Hack Club sign-in |
 | GET / PATCH | `/admin/users`, `/admin/users/:id` | list users / `{ role?, banned? }` |
 | GET | `/books` | all books with chapters |

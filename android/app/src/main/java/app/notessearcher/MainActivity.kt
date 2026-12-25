@@ -1,5 +1,6 @@
 package app.notessearcher
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) handleSignIn(intent)
         setContent {
             NotesTheme {
                 val session by vm.session.collectAsStateWithLifecycle()
@@ -28,11 +30,24 @@ class MainActivity : ComponentActivity() {
                 LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.sync() }
                 val s = session
                 if (s == null || expired) {
-                    LoginScreen(vm.repo, s?.server, s?.username, expired)
+                    val busy by vm.signingIn.collectAsStateWithLifecycle()
+                    val error by vm.signInError.collectAsStateWithLifecycle()
+                    LoginScreen(s?.server, expired, busy, error, vm::beginSignIn)
                 } else {
                     LibraryScreen(vm)
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleSignIn(intent)
+    }
+
+    /** The browser returning from Hack Club: notessearcher://signin?code=… */
+    private fun handleSignIn(intent: Intent) {
+        val uri = intent.data ?: return
+        if (uri.scheme == "notessearcher" && uri.host == "signin") uri.getQueryParameter("code")?.let(vm::finishSignIn)
     }
 }

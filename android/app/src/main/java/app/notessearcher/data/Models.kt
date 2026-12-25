@@ -33,13 +33,10 @@ data class BookInput(
 )
 
 @Serializable
-data class User(val id: Long, val username: String)
+data class User(val id: Long, val username: String, val name: String = "")
 
 @Serializable
 data class AuthResponse(val user: User? = null, val token: String? = null)
-
-@Serializable
-data class MeResponse(val user: User? = null, val signupOpen: Boolean = false)
 
 @Serializable
 data class SyncResponse(val rev: Long, val full: Boolean, val books: List<Book>, val deleted: List<Long> = emptyList())

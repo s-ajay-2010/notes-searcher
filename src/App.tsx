@@ -32,7 +32,7 @@ export function App() {
 
   if (error) return <div className="center-msg">Couldn't reach the server: {error}</div>;
   if (!me) return <div className="center-msg muted">Loading…</div>;
-  if (!me.user) return <AuthScreen signupOpen={me.signupOpen} hackclub={me.hackclub} onDone={refreshMe} />;
+  if (!me.user) return <AuthScreen hackclub={me.hackclub} />;
   const signOut = () => api.logout().finally(refreshMe);
   if (me.user.role === 'pending') return <Pending name={me.user.name} onCheck={refreshMe} onSignOut={signOut} />;
   return <Main user={me.user} onSignOut={signOut} />;
