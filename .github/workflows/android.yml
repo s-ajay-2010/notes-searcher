@@ -1,7 +1,8 @@
 name: Android app
 
-# Builds the APK on GitHub's machines (they already have the Android SDK). It is published as a release only
-# when signed with the private key in the repo's secrets; see "Signing the Android app" in the README.
+# Builds the APK on GitHub's machines (they already have the Android SDK) and publishes it as a release from
+# main. It is signed with the debug key in this repo, or a private one from the secrets if that is set up; see
+# "Signing the Android app" in the README.
 on:
   push:
     branches: [main]
@@ -17,8 +18,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      signed: ${{ steps.key.outputs.signed }}
     defaults:
       run:
         working-directory: android
@@ -43,7 +42,7 @@ jobs:
           KEYSTORE_B64: ${{ github.event_name != 'pull_request' && secrets.SIGNING_KEYSTORE_B64 || '' }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "::warning::No private signing key: this APK uses the public debug key and will not be released."
+            echo "No private signing key set: using the repo's debug key."
             exit 0
           fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
@@ -63,13 +62,13 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NotesSearcher-${{ github.run_number }}${{ steps.key.outputs.signed != 'true' && '-debug-signed' || '' }}
+          name: NotesSearcher-${{ github.run_number }}
           path: ${{ runner.temp }}/NotesSearcher-${{ github.run_number }}.apk
 
   # Separate, so the job that runs the build can't write to the repository.
   release:
     needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.signed == 'true'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write

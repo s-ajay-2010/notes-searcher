@@ -49,9 +49,11 @@ that touches `android/` (no local Android SDK needed).
 
 ### Signing the Android app
 
-Android only installs an update signed with the same key as the installed app. Releases are published only when signed
-with a private key held in the repo's secrets; the debug key in this repo is public, so anyone could sign with it. To set
-one up (keep `release.jks` and its password somewhere safe: without them you can't update the app):
+Releases are signed with the debug key in this repo, so each one installs over the last. That key is public, so anyone
+could sign an APK that installs over yours: only install the ones from this repo's Releases page.
+
+A private key is optional. To use one instead (keep `release.jks` and its password somewhere safe: without them you can't
+update the app):
 
 ```bash
 keytool -genkeypair -keystore release.jks -alias notes -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Notes Searcher"
@@ -62,8 +64,7 @@ base64 -w0 release.jks | gh secret set SIGNING_KEYSTORE_B64
 ```
 
 Then run `gh secret set` for `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_PASSWORD` (the same password) and
-`SIGNING_KEY_ALIAS` (`notes`). Without these, CI still builds the APK, but only as a debug-signed download on the workflow
-run. Switching from the debug key needs one uninstall and reinstall; sync first, because uninstalling deletes unsent changes.
+`SIGNING_KEY_ALIAS` (`notes`). Switching from the debug key needs one uninstall and reinstall; sync first, because uninstalling deletes unsent changes.
 
 ## Stack
 
