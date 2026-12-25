@@ -67,6 +67,11 @@ class Api(private val baseUrl: String, private val token: String?) {
     suspend fun register(username: String, password: String) =
         call("POST", "/auth/register", credentials(username, password), AuthResponse.serializer())
 
+    /** Ends this session on the server, so a copied token stops working too. */
+    suspend fun logout() {
+        call("POST", "/auth/logout", "{}", JsonElement.serializer())
+    }
+
     /** Changes since [since], or everything when null. */
     suspend fun sync(since: Long?) =
         call("GET", "/sync", null, SyncResponse.serializer(), if (since != null) mapOf("since" to "$since") else emptyMap())

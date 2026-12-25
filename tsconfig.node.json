@@ -11,5 +11,5 @@
     "resolveJsonModule": true,
     "tsBuildInfoFile": "./node_modules/.tmp/node.tsbuildinfo"
   },
-  "include": ["server", "api", "shared", "vite.config.ts"]
+  "include": ["server", "api", "shared", "test", "vite.config.ts"]
 }

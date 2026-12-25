@@ -88,14 +88,16 @@ class Repository(private val context: Context) {
         val res = Api(base, null).let { if (register) it.register(username.trim(), password) else it.login(username.trim(), password) }
         val token = res.token ?: throw IOException("This server didn't return an app token. Update the server.")
         val name = res.user?.username ?: username.trim()
-        // Another server or account: start from an empty copy.
-        if (db.getMeta("server") != base || db.getMeta("username")?.equals(name, ignoreCase = true) != true) db.clearAll()
-        db.setMeta("server", base)
-        db.setMeta("username", name)
-        db.setMeta("token", token)
-        _session.value = Session(base, name, token)
-        _sessionExpired.value = false
-        reloadLocal()
+        syncLock.withLock { // never in the middle of a sync, which could write the previous account's books back
+            // Another server or account: start from an empty copy.
+            if (db.getMeta("server") != base || db.getMeta("username")?.equals(name, ignoreCase = true) != true) db.clearAll()
+            db.setMeta("server", base)
+            db.setMeta("username", name)
+            db.setMeta("token", token)
+            _session.value = Session(base, name, token)
+            _sessionExpired.value = false
+            reloadLocal()
+        }
         sync()
     }
 
@@ -107,10 +109,14 @@ class Repository(private val context: Context) {
     fun signOut() {
         scope.launch {
             WorkManager.getInstance(context).cancelUniqueWork(SyncWorker.NAME)
-            db.clearAll()
-            _session.value = null
-            _sessionExpired.value = false
-            reloadLocal()
+            val api = api()
+            syncLock.withLock {
+                db.clearAll()
+                _session.value = null
+                _sessionExpired.value = false
+                reloadLocal()
+            }
+            runCatching { api?.logout() } // best effort: signing out must also work offline
         }
     }
 
@@ -244,8 +250,10 @@ class Repository(private val context: Context) {
             } catch (e: ApiException) {
                 if (e.status == 401 || e.status >= 500) throw e
                 // The server refused this change (invalid, duplicate, book gone): drop it and say so.
-                // The pull that follows restores the server's version of the book.
+                // Forgetting the revision makes the pull that follows a full one, which restores the server's
+                // version of the book; a normal pull would skip it, because nothing changed on the server.
                 db.removeOp(op.seq)
+                db.setMeta("rev", null)
                 if (op.kind == PendingOp.Kind.CREATE) db.deleteBook(op.bookId)
                 val what = op.payload?.let { it.title ?: "${it.subject} (${it.exam})" } ?: "a deleted book"
                 _messages.tryEmit("Couldn't save $what: ${e.message}")

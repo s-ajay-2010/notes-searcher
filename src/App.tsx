@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Book } from '../shared/model';
 import { api, type Me } from './api';
+import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { BookForm } from './components/BookForm';
 import { ImportDialog } from './components/ImportDialog';
@@ -25,19 +26,37 @@ export function App() {
 
   useEffect(() => {
     refreshMe();
-    window.addEventListener('ns:signed-out', refreshMe);
-    return () => window.removeEventListener('ns:signed-out', refreshMe);
+    window.addEventListener('ns:access-changed', refreshMe);
+    return () => window.removeEventListener('ns:access-changed', refreshMe);
   }, [refreshMe]);
 
   if (error) return <div className="center-msg">Couldn't reach the server: {error}</div>;
   if (!me) return <div className="center-msg muted">Loading…</div>;
-  if (!me.user) return <AuthScreen signupOpen={me.signupOpen} onDone={refreshMe} />;
-  return <Main me={me} onSignOut={() => api.logout().finally(refreshMe)} />;
+  if (!me.user) return <AuthScreen signupOpen={me.signupOpen} hackclub={me.hackclub} onDone={refreshMe} />;
+  const signOut = () => api.logout().finally(refreshMe);
+  if (me.user.role === 'pending') return <Pending name={me.user.name} onCheck={refreshMe} onSignOut={signOut} />;
+  return <Main user={me.user} onSignOut={signOut} />;
+}
+
+function Pending({ name, onCheck, onSignOut }: { name: string; onCheck: () => void; onSignOut: () => void }) {
+  return (
+    <div className="auth">
+      <div className="card auth-card">
+        <h2>Waiting for approval</h2>
+        <p className="muted">You're signed in as {name}. An admin needs to give you access before you can see any books.</p>
+        <button className="btn primary block" onClick={onCheck}>Check again</button>
+        <button className="link" onClick={onSignOut}>Sign out</button>
+      </div>
+    </div>
+  );
 }
 
 type Dialog = { kind: 'add' } | { kind: 'edit'; book: Book } | { kind: 'import' } | null;
 
-function Main({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+function Main({ user, onSignOut }: { user: NonNullable<Me['user']>; onSignOut: () => void }) {
+  const isAdmin = user.role === 'admin';
+  const canEdit = isAdmin || user.role === 'editor';
+  const [managing, setManaging] = useState(false);
   const [books, setBooks] = useState<Book[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [filter, setFilter] = useState<Filter>({});
@@ -104,33 +123,44 @@ function Main({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             type="search"
             placeholder="Search chapters, books, subjects…  ( / )"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => (setQuery(e.target.value), setManaging(false))}
             autoComplete="off"
             autoFocus
           />
         </div>
         <div className="actions">
-          <button className="btn" onClick={() => setDialog({ kind: 'import' })}>Import JSON</button>
-          <button className="btn primary" onClick={() => setDialog({ kind: 'add' })}>+ Add book</button>
+          {isAdmin && (
+            <button className="btn" aria-pressed={managing} onClick={() => setManaging(!managing)}>
+              {managing ? 'Back to books' : 'Users'}
+            </button>
+          )}
+          {canEdit && (
+            <>
+              <button className="btn" onClick={() => setDialog({ kind: 'import' })}>Import JSON</button>
+              <button className="btn primary" onClick={() => setDialog({ kind: 'add' })}>+ Add book</button>
+            </>
+          )}
           <div className="user">
-            <span title="Signed in">{me.user!.username}</span>
+            <span className="user-name" title={`Signed in as ${user.name}`}>{user.name}</span>
             <button className="link" onClick={onSignOut}>Sign out</button>
           </div>
         </div>
       </header>
 
       <div className="layout">
-        <Sidebar books={books ?? []} filter={filter} onChange={setFilter} />
+        <Sidebar books={books ?? []} filter={filter} onChange={(f) => (setFilter(f), setManaging(false))} />
         <main className="content">
+          {isAdmin && managing && <AdminPanel myId={user.id} onNotice={setToast} />}
           {loadError && <div className="banner error">{loadError}</div>}
           {books === null && !loadError && <p className="muted">Loading books…</p>}
-          {books !== null &&
+          {books !== null && !managing &&
             (query.trim() ? (
               <SearchResults state={search} query={query} filter={filter} onClearFilter={() => setFilter({})} />
             ) : (
               <Library
                 books={visibleBooks}
                 filter={filter}
+                canEdit={canEdit}
                 onEdit={(book) => setDialog({ kind: 'edit', book })}
                 onDelete={remove}
                 onAdd={() => setDialog({ kind: 'add' })}

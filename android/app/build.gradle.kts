@@ -24,8 +24,8 @@ android {
     }
 
     signingConfigs {
-        // A release key from CI secrets if configured; otherwise the debug key kept in the repo, so that
-        // every CI build has the same signature and installs as an update instead of needing a reinstall.
+        // The private release key from CI secrets. Without it, builds use the debug key kept in this public
+        // repo, which anyone can sign with: fine for trying a build, so CI never publishes those as releases.
         create("shared") {
             val ks = System.getenv("SIGNING_KEYSTORE_PATH")
             if (ks != null) {

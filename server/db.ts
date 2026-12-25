@@ -6,7 +6,7 @@ import { upsertBookStatements } from './books.js';
 /**
  * Database: libSQL (SQLite). Locally a file in .data/, in production a Turso database.
  * TURSO_DATABASE_URL + TURSO_AUTH_TOKEN win when set. The Vercel Turso integration's STORAGE_TURSO_* pair
- * points every deployment at its own new, empty database (and its token only opens that one), so
+ * points every deployment at its own database, empty or a copy, (and its token only opens that one), so
  * production pins its permanent database with its own pair; accounts and books then survive redeploys.
  */
 function findEnv(names: string[], suffix: string): { key: string; value: string } | undefined {
@@ -24,6 +24,11 @@ export function databaseConfig() {
   if (url?.key === 'TURSO_DATABASE_URL' && token?.key !== 'TURSO_AUTH_TOKEN') {
     throw new DatabaseNotConfigured('TURSO_DATABASE_URL is set without TURSO_AUTH_TOKEN. Add a token for that database.');
   }
+  // Falling back to a per-deployment database would lose changes, and an empty one would reopen sign-up and
+  // hand the first visitor the admin account.
+  if (process.env.VERCEL_ENV === 'production' && url?.key !== 'TURSO_DATABASE_URL') {
+    throw new DatabaseNotConfigured('Production needs TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for its permanent database.');
+  }
   if (url) return { url: url.value, urlKey: url.key, authToken: token?.value, tokenKey: token?.key };
   // On Vercel there is nowhere durable to fall back to: never keep accounts or books in throwaway storage.
   if (process.env.VERCEL) {
@@ -37,8 +42,14 @@ const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS users (
      id INTEGER PRIMARY KEY,
      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-     password_hash TEXT NOT NULL,
-     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+     password_hash TEXT NOT NULL,              -- '' for Hack Club accounts, which have no password
+     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     role TEXT NOT NULL DEFAULT 'pending',
+     banned_at TEXT,
+     display_name TEXT NOT NULL DEFAULT '',
+     email TEXT NOT NULL DEFAULT '',
+     hackclub_id TEXT,
+     last_login_at TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS books (
      id INTEGER PRIMARY KEY,
@@ -53,6 +64,9 @@ const SCHEMA: string[] = [
      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
      rev INTEGER NOT NULL DEFAULT 0
    )`,
+  // See auth.ts. Times are Unix seconds.
+  `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, n INTEGER NOT NULL, resets_at INTEGER NOT NULL)`,
   // Sync support (see BUMP_REV in books.ts).
   `CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`,
   `INSERT OR IGNORE INTO counters (name, value) VALUES ('rev', 0)`,
@@ -89,7 +103,7 @@ async function createClient(url: string, authToken?: string): Promise<Client> {
 async function init(): Promise<Client> {
   const { url, urlKey, authToken, tokenKey } = databaseConfig();
   // Host only (never the token), so deploy logs show which database is in use.
-  console.log(`[db] ${url.replace(/^\w+:\/\//, '').split('/')[0]} (url from ${urlKey}, token from ${tokenKey ?? 'none'})`);
+  console.log(`[db] ${url.startsWith('file:') ? url : new URL(url).host} (url from ${urlKey}, token from ${tokenKey ?? 'none'})`);
   const db = await createClient(url, authToken);
   await db.batch(SCHEMA, 'write');
   await migrate(db);
@@ -110,6 +124,27 @@ async function migrate(db: Client) {
   const cols = (await db.execute(`PRAGMA table_info(books)`)).rows.map((r) => String(r.name));
   if (!cols.includes('rev')) await db.execute(`ALTER TABLE books ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
   await db.execute(`CREATE INDEX IF NOT EXISTS books_rev ON books(rev)`);
+
+  const userCols = (await db.execute(`PRAGMA table_info(users)`)).rows.map((r) => String(r.name));
+  if (!userCols.includes('role')) {
+    // One transaction: accounts from before roles existed must never be left without one. The first account
+    // is the owner; any others (ALLOW_SIGNUP) keep the full book access they had.
+    await db.batch(
+      [
+        `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'pending'`,
+        `ALTER TABLE users ADD COLUMN banned_at TEXT`,
+        `ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE users ADD COLUMN hackclub_id TEXT`,
+        `ALTER TABLE users ADD COLUMN last_login_at TEXT`,
+        `UPDATE users SET role = CASE WHEN id = (SELECT min(id) FROM users) THEN 'admin' ELSE 'editor' END`,
+      ],
+      'write',
+    );
+  }
+  // Signed the self-contained tokens used before the sessions table; dropping it ends them all.
+  await db.execute(`DELETE FROM meta WHERE key = 'session_secret'`);
+  await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS users_hackclub ON users(hackclub_id)`);
 }
 
 let ready: Promise<Client> | undefined;

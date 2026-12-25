@@ -1,4 +1,4 @@
-import type { Book, BookInput, ImportResult, SearchResponse } from '../shared/model';
+import type { AdminUser, Book, BookInput, ImportResult, Role, SearchResponse } from '../shared/model';
 
 class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -15,15 +15,18 @@ async function call<T>(path: string, init?: RequestInit & { json?: unknown }): P
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/auth')) window.dispatchEvent(new Event('ns:signed-out'));
+    // Signed out, banned or role changed since the page loaded: re-read who we are.
+    if ((res.status === 401 || res.status === 403) && !path.startsWith('/auth')) window.dispatchEvent(new Event('ns:access-changed'));
     throw new ApiError(data.error ?? `Request failed (${res.status})`, res.status);
   }
   return data as T;
 }
 
 export interface Me {
-  user: { id: number; username: string } | null;
+  user: { id: number; username: string; name: string; role: Role } | null;
   signupOpen: boolean;
+  /** Whether this server has Hack Club sign-in set up. */
+  hackclub: boolean;
 }
 
 export const api = {
@@ -39,5 +42,8 @@ export const api = {
   deleteBook: (id: number) => call(`/books/${id}`, { method: 'DELETE', json: {} }),
   search: (q: string, f: { exam?: string; subject?: string }, signal?: AbortSignal) =>
     call<SearchResponse>(`/search?${new URLSearchParams({ q, ...(f.exam && { exam: f.exam }), ...(f.subject && { subject: f.subject }) })}`, { signal }),
+  users: () => call<{ users: AdminUser[] }>('/admin/users'),
+  changeUser: (id: number, change: { role?: Role; banned?: boolean }) =>
+    call<{ user: AdminUser }>(`/admin/users/${id}`, { method: 'PATCH', json: change }),
   import: (payload: unknown) => call<ImportResult>('/import', { method: 'POST', json: payload }),
 };
