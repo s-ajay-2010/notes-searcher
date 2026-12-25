@@ -1,6 +1,7 @@
 package app.notessearcher.data
 
 import android.content.Context
+import android.util.Base64
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -25,8 +26,10 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonElement
 import java.io.IOException
+import java.security.MessageDigest
+import java.security.SecureRandom
 
-data class Session(val server: String, val username: String, val token: String)
+data class Session(val server: String, val name: String, val token: String)
 
 data class SyncStatus(
     val syncing: Boolean = false,
@@ -66,9 +69,9 @@ class Repository(private val context: Context) {
     init {
         // Read the saved sign-in synchronously (one tiny query) so the app opens straight to the library.
         val server = db.getMeta("server")
-        val user = db.getMeta("username")
+        val name = db.getMeta("name") ?: db.getMeta("username")
         val token = db.getMeta("token")
-        if (server != null && user != null && token != null) _session.value = Session(server, user, token)
+        if (server != null && name != null && token != null) _session.value = Session(server, name, token)
         scope.launch { reloadLocal() }
     }
 
@@ -83,26 +86,43 @@ class Repository(private val context: Context) {
 
     // ---------- account ----------
 
-    suspend fun signIn(server: String, username: String, password: String, register: Boolean) = withContext(Dispatchers.IO) {
-        val base = server.trim().trimEnd('/').ifEmpty { throw IllegalArgumentException("Enter the server address") }
-        val res = Api(base, null).let { if (register) it.register(username.trim(), password) else it.login(username.trim(), password) }
-        val token = res.token ?: throw IOException("This server didn't return an app token. Update the server.")
-        val name = res.user?.username ?: username.trim()
+    /**
+     * Sign-in happens in the browser: returns the page to open. The server gets only a hash of a secret that
+     * stays here, and the code it sends back is worthless without that secret. Both are saved, because Android
+     * may close the app while the browser is in front.
+     */
+    suspend fun beginSignIn(server: String): String = withContext(Dispatchers.IO) {
+        val base = server.trim().trimEnd('/')
+        require(base.startsWith("https://")) { "Enter the server address, starting with https://" }
+        val verifier = base64Url(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        db.setMeta("signin_server", base)
+        db.setMeta("signin_verifier", verifier)
+        "$base/api/auth/hackclub?app=" + base64Url(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+    }
+
+    private fun base64Url(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+    /** The browser came back with a code. Without a sign-in started here, there is no secret and it is ignored. */
+    suspend fun finishSignIn(code: String) = withContext(Dispatchers.IO) {
+        val base = db.getMeta("signin_server") ?: return@withContext
+        val verifier = db.getMeta("signin_verifier") ?: return@withContext
+        db.setMeta("signin_server", null)
+        db.setMeta("signin_verifier", null)
+        val res = Api(base, null).redeem(code, verifier)
+        val token = res.token ?: throw IOException("Unexpected response from server")
+        val user = res.user ?: throw IOException("Unexpected response from server")
         syncLock.withLock { // never in the middle of a sync, which could write the previous account's books back
             // Another server or account: start from an empty copy.
-            if (db.getMeta("server") != base || db.getMeta("username")?.equals(name, ignoreCase = true) != true) db.clearAll()
+            if (db.getMeta("server") != base || db.getMeta("username") != user.username) db.clearAll()
             db.setMeta("server", base)
-            db.setMeta("username", name)
+            db.setMeta("username", user.username)
+            db.setMeta("name", user.name)
             db.setMeta("token", token)
-            _session.value = Session(base, name, token)
+            _session.value = Session(base, user.name, token)
             _sessionExpired.value = false
             reloadLocal()
         }
         sync()
-    }
-
-    suspend fun signupOpen(server: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching { Api(server.trim().trimEnd('/'), null).me().signupOpen }.getOrDefault(false)
     }
 
     /** Signing out removes the local copy and any unsent changes. */

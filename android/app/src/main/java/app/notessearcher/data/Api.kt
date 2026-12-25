@@ -53,19 +53,15 @@ class Api(private val baseUrl: String, private val token: String?) {
         }
     }
 
-    private fun credentials(username: String, password: String) = buildJsonObject {
-        put("username", username)
-        put("password", password)
-        put("client", "app") // ask for a token instead of a cookie
-    }.toString()
-
-    suspend fun me() = call("GET", "/auth/me", null, MeResponse.serializer())
-
-    suspend fun login(username: String, password: String) =
-        call("POST", "/auth/login", credentials(username, password), AuthResponse.serializer())
-
-    suspend fun register(username: String, password: String) =
-        call("POST", "/auth/register", credentials(username, password), AuthResponse.serializer())
+    /** Trades the one-time code from the browser, with the secret this app kept, for a session. */
+    suspend fun redeem(code: String, verifier: String) = call(
+        "POST", "/auth/app",
+        buildJsonObject {
+            put("code", code)
+            put("verifier", verifier)
+        }.toString(),
+        AuthResponse.serializer(),
+    )
 
     /** Ends this session on the server, so a copied token stops working too. */
     suspend fun logout() {

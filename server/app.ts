@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -8,14 +6,14 @@ import { z } from 'zod';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { bookInputSchema, importSchema, ROLES, type ImportResult } from '../shared/types.js';
 import {
-  callbackWait, clearLoginAttempts, endSession, isHttps, issueToken, loginWait, readSession, requireRole, signupOpen,
+  APP_CHALLENGE, endSession, isHttps, issueAppCode, issueToken, readSession, redeemAppCode, requireRole, signInWait,
   startSession, type SessionUser,
 } from './auth.js';
 import { bookKey, deleteBookStatements, loadBooks, updateBookStatements, upsertBookStatements } from './books.js';
 import { DatabaseNotConfigured, getDb } from './db.js';
 import { authorizeUrl, exchangeCode, hackclubConfig, newFlow, sameSecret } from './hackclub.js';
 import { search } from './search.js';
-import { changeUser, findUser, listUsers, toRole, upsertHackClubUser } from './users.js';
+import { changeUser, findUser, listUsers, upsertHackClubUser } from './users.js';
 
 type Env = { Variables: { user: SessionUser } };
 
@@ -61,77 +59,11 @@ async function body(c: { req: { json: () => Promise<unknown> } }): Promise<unkno
 
 // ---------- auth ----------
 
-/** `client: "app"` (the Android app) gets the session token in the response body instead of a cookie. */
-async function signIn(c: Parameters<typeof startSession>[0], user: SessionUser, client?: string) {
-  if (client === 'app') return c.json({ user, token: await issueToken(user) });
-  await startSession(c, user);
-  return c.json({ user });
-}
-
-const credentials = z.object({
-  username: z.string().trim().min(3, 'Username must be at least 3 characters').max(40)
-    .regex(/^[a-zA-Z0-9_.-]+$/, 'Username may use letters, digits, _ . -'),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(200)
-    .refine((p) => Buffer.byteLength(p) <= 72, 'Password is too long (72 bytes at most)'), // bcrypt ignores the rest
-  client: z.string().optional(),
-});
-
-/** Compared against when there is no real hash, so the response time doesn't reveal which usernames exist. */
-const NO_ONES_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
-
 app.get('/auth/me', async (c) => {
-  const db = await getDb();
   return c.json({
     user: await readSession(c),
-    signupOpen: await signupOpen(db),
     hackclub: hackclubConfig() !== null,
   });
-});
-
-app.post('/auth/register', async (c) => {
-  const { username, password, client } = credentials.parse(await body(c));
-  const db = await getDb();
-  const open = process.env.ALLOW_SIGNUP === 'true';
-  const closed = { error: open ? 'That username is taken' : 'Sign-up is closed: an account already exists' };
-  if (!(await signupOpen(db))) return c.json(closed, 403); // before the deliberately slow hash
-  const hash = await bcrypt.hash(password, 10);
-  // Insert only if signup is open — checked in the same statement, so two first sign-ups can't both win.
-  // The first password account is the owner and becomes admin; later ones wait for approval.
-  const rs = await db.execute({
-    sql: open
-      ? `INSERT OR IGNORE INTO users (username, password_hash, last_login_at, role)
-         SELECT ?, ?, CURRENT_TIMESTAMP, CASE WHEN EXISTS (SELECT 1 FROM users WHERE password_hash <> '') THEN 'pending' ELSE 'admin' END
-         RETURNING id, username, role`
-      : `INSERT INTO users (username, password_hash, last_login_at, role)
-         SELECT ?, ?, CURRENT_TIMESTAMP, 'admin' WHERE NOT EXISTS (SELECT 1 FROM users WHERE password_hash <> '')
-         RETURNING id, username, role`,
-    args: [username, hash],
-  });
-  const row = rs.rows[0];
-  if (!row) return c.json(closed, 403);
-  const name = String(row.username);
-  return signIn(c, { id: Number(row.id), username: name, name, role: toRole(row.role) }, client);
-});
-
-app.post('/auth/login', async (c) => {
-  const { username, password, client } = z
-    .object({ username: z.string().max(40), password: z.string().max(200), client: z.string().optional() })
-    .parse(await body(c));
-  const wait = await loginWait(c, username);
-  if (wait) return c.json({ error: `Too many attempts. Try again in ${wait}s.` }, 429);
-  const db = await getDb();
-  const rs = await db.execute({ sql: `SELECT id, username, password_hash FROM users WHERE username = ?`, args: [username] });
-  const row = rs.rows[0];
-  // Hack Club accounts have no password, so none can match.
-  const matches = await bcrypt.compare(password, String(row?.password_hash || NO_ONES_HASH));
-  if (!row?.password_hash || !matches) {
-    return c.json({ error: 'Wrong username or password' }, 401);
-  }
-  await clearLoginAttempts(c, username);
-  const user = (await findUser(db, Number(row.id)))!;
-  if (user.banned) return c.json({ error: 'This account has been banned' }, 403);
-  await db.execute({ sql: `UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?`, args: [user.id] });
-  return signIn(c, { id: user.id, username: user.username, name: user.name, role: user.role }, client);
 });
 
 app.post('/auth/logout', async (c) => {
@@ -151,26 +83,29 @@ function callbackUrl(requestUrl: string): string {
   return new URL(`${FLOW_PATH}/callback`, base).href;
 }
 
+/** `?app=<challenge>` when the Android app opened the browser. */
 app.get('/auth/hackclub', (c) => {
   const cfg = hackclubConfig();
   if (!cfg) return c.redirect('/?auth_error=unavailable');
+  const challenge = c.req.query('app') ?? '';
+  if (challenge && !APP_CHALLENGE.test(challenge)) return c.redirect('/?auth_error=failed');
   const flow = newFlow();
-  setCookie(c, FLOW_COOKIE, `${flow.state}.${flow.nonce}`, {
+  setCookie(c, FLOW_COOKIE, `${flow.state}.${flow.nonce}.${challenge}`, {
     httpOnly: true, secure: isHttps(c), sameSite: 'Lax', path: FLOW_PATH, maxAge: 600,
   });
   return c.redirect(authorizeUrl(cfg, callbackUrl(c.req.url), flow));
 });
 
-/** Always ends in a redirect to our own page; `auth_error` is one of a few fixed codes the UI explains. */
+/** Problems end on our own page; `auth_error` is one of a few fixed codes the UI explains. */
 app.get('/auth/hackclub/callback', async (c) => {
   const cfg = hackclubConfig();
   if (!cfg) return c.redirect('/?auth_error=unavailable');
-  const [state, nonce] = (getCookie(c, FLOW_COOKIE) ?? '').split('.');
+  const [state, nonce, challenge] = (getCookie(c, FLOW_COOKIE) ?? '').split('.');
   deleteCookie(c, FLOW_COOKIE, { path: FLOW_PATH });
   if (!state || !nonce || !sameSecret(c.req.query('state') ?? '', state)) return c.redirect('/?auth_error=expired');
   const code = c.req.query('code');
   if (!code) return c.redirect('/?auth_error=denied');
-  if (await callbackWait(c)) return c.redirect('/?auth_error=busy');
+  if (await signInWait(c)) return c.redirect('/?auth_error=busy');
 
   let identity;
   try {
@@ -181,8 +116,28 @@ app.get('/auth/hackclub/callback', async (c) => {
   }
   const user = await upsertHackClubUser(await getDb(), identity);
   if (user.banned) return c.redirect('/?auth_error=banned');
+  if (challenge && APP_CHALLENGE.test(challenge)) return c.html(backToApp(await issueAppCode(user.id, challenge)));
   await startSession(c, user);
   return c.redirect('/');
+});
+
+/** Browsers may refuse to open an app without a tap, so there is a button as well. `code` is only [A-Za-z0-9_-]. */
+const backToApp = (code: string) => {
+  const url = `notessearcher://signin?code=${code}`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="0;url=${url}"><title>Notes Searcher</title></head>
+<body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;text-align:center">
+<div><h1>You're signed in</h1><p><a href="${url}">Open the Notes Searcher app</a></p></div></body></html>`;
+};
+
+/** The Android app trades its one-time code for a session. */
+app.post('/auth/app', async (c) => {
+  const { code, verifier } = z.object({ code: z.string().max(100), verifier: z.string().max(200) }).parse(await body(c));
+  if (await signInWait(c)) return c.json({ error: 'Too many sign-in attempts. Please wait a few minutes.' }, 429);
+  const id = await redeemAppCode(code, verifier);
+  const user = id === null ? null : await findUser(await getDb(), id);
+  if (!user || user.banned) return c.json({ error: 'That sign-in expired. Please try again.' }, 401);
+  return c.json({ user: { id: user.id, username: user.username, name: user.name, role: user.role }, token: await issueToken(user) });
 });
 
 // ---------- permissions: everything below needs an account with the right role ----------

@@ -42,7 +42,7 @@ const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS users (
      id INTEGER PRIMARY KEY,
      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-     password_hash TEXT NOT NULL,              -- '' for Hack Club accounts, which have no password
+     password_hash TEXT NOT NULL,              -- unused: always '' since sign-in is through Hack Club only
      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
      role TEXT NOT NULL DEFAULT 'pending',
      banned_at TEXT,
@@ -66,6 +66,7 @@ const SCHEMA: string[] = [
    )`,
   // See auth.ts. Times are Unix seconds.
   `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS app_codes (code_hash TEXT PRIMARY KEY, challenge TEXT NOT NULL, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, n INTEGER NOT NULL, resets_at INTEGER NOT NULL)`,
   // Sync support (see BUMP_REV in books.ts).
   `CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`,

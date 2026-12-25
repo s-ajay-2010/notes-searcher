@@ -24,17 +24,12 @@ async function call<T>(path: string, init?: RequestInit & { json?: unknown }): P
 
 export interface Me {
   user: { id: number; username: string; name: string; role: Role } | null;
-  signupOpen: boolean;
   /** Whether this server has Hack Club sign-in set up. */
   hackclub: boolean;
 }
 
 export const api = {
   me: () => call<Me>('/auth/me'),
-  login: (username: string, password: string) =>
-    call<{ user: Me['user'] }>('/auth/login', { method: 'POST', json: { username, password } }),
-  register: (username: string, password: string) =>
-    call<{ user: Me['user'] }>('/auth/register', { method: 'POST', json: { username, password } }),
   logout: () => call('/auth/logout', { method: 'POST' }),
   books: () => call<{ books: Book[] }>('/books'),
   createBook: (b: BookInput) => call<{ book: Book }>('/books', { method: 'POST', json: b }),

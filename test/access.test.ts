@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import { createClient } from '@libsql/client';
 
 // ---------- a stand-in for auth.hackclub.com ----------
@@ -22,7 +23,7 @@ const hackclub = createServer((req, res) => {
 
 const dir = mkdtempSync(join(tmpdir(), 'notes-test-'));
 const dbUrl = `file:${join(dir, 'notes.db')}`;
-for (const k of Object.keys(process.env)) if (/TURSO|LIBSQL|HACKCLUB|^VERCEL|ALLOW_SIGNUP|APP_URL/.test(k)) delete process.env[k];
+for (const k of Object.keys(process.env)) if (/TURSO|LIBSQL|HACKCLUB|^VERCEL|ADMIN_EMAIL|APP_URL/.test(k)) delete process.env[k];
 process.env.LIBSQL_URL = dbUrl;
 const db = createClient({ url: dbUrl });
 let app: { request: (path: string, init?: RequestInit) => Response | Promise<Response> };
@@ -31,16 +32,15 @@ let issuer = '';
 before(async () => {
   await new Promise<void>((r) => hackclub.listen(0, '127.0.0.1', r));
   issuer = `http://127.0.0.1:${(hackclub.address() as AddressInfo).port}`;
-  Object.assign(process.env, { HACKCLUB_CLIENT_ID: 'client', HACKCLUB_CLIENT_SECRET: 'shh', HACKCLUB_ISSUER: issuer });
-  // A database exactly as the live one is before this change: the owner plus one ALLOW_SIGNUP account.
-  const bcrypt = (await import('bcryptjs')).default;
+  Object.assign(process.env, { HACKCLUB_CLIENT_ID: 'client', HACKCLUB_CLIENT_SECRET: 'shh', HACKCLUB_ISSUER: issuer, ADMIN_EMAIL: 'Owner@example.com' });
+  // A database from when the site had passwords, with that owner's account in it.
   await db.execute(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
-  for (const name of ['owner', 'friend']) {
-    await db.execute({ sql: `INSERT INTO users (username, password_hash) VALUES (?, ?)`, args: [name, await bcrypt.hash('password-1', 4)] });
-  }
+  await db.execute(`INSERT INTO users (username, password_hash) VALUES ('old-owner', '$2b$10$abcdefghijklmnopqrstuv')`);
   app = (await import('../server/app.js')).app;
+  await (await import('../server/db.js')).getDb(); // upgrades it
 });
+beforeEach(async () => void (await db.execute(`DELETE FROM login_attempts`)));
 after(() => (hackclub.close(), db.close(), rmSync(dir, { recursive: true, force: true })));
 
 // ---------- helpers ----------
@@ -52,17 +52,17 @@ const send = (method: string, path: string, auth?: string, body?: unknown) =>
     headers: { ...(auth && { cookie: auth }), ...(body !== undefined && { 'content-type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-const login = async (username: string) =>
-  cookieOf(await send('POST', '/api/auth/login', undefined, { username, password: 'password-1' }), 'ns_session');
+/** The site's admin, or anyone else by id. */
+const login = async (sub = 'owner') => (await hcSignIn(sub)).session;
 const me = async (auth: string) => (await (await send('GET', '/api/auth/me', auth)).json()).user;
 
 /** Runs a whole Hack Club sign-in; `tamper` changes what Hack Club claims. */
-async function hcSignIn(sub: string, tamper: Record<string, unknown> = {}) {
-  const start = await send('GET', '/api/auth/hackclub');
+async function hcSignIn(sub: string, tamper: Record<string, unknown> = {}, query = '') {
+  const start = await send('GET', `/api/auth/hackclub${query}`);
   const to = new URL(start.headers.get('location')!);
   claims = {
     iss: issuer, aud: 'client', exp: Date.now() / 1000 + 600, nonce: to.searchParams.get('nonce'),
-    sub, name: `Name ${sub}`, email: `${sub}@example.com`, ...tamper,
+    sub, name: `Name ${sub}`, email: `${sub}@example.com`, email_verified: true, ...tamper,
   };
   const res = await send('GET', `/api/auth/hackclub/callback?code=c0de&state=${to.searchParams.get('state')}`, cookieOf(start, 'ns_hackclub'));
   return { to, res, location: res.headers.get('location'), session: cookieOf(res, 'ns_session') };
@@ -70,14 +70,22 @@ async function hcSignIn(sub: string, tamper: Record<string, unknown> = {}) {
 const book = (title: string) => ({ exam: 'CBSE', subject: 'Physics', title, chapters: ['One'] });
 
 // ---------- tests ----------
-test('upgrading a live database: first account becomes admin, others keep book access', async () => {
-  assert.equal((await me(await login('owner'))).role, 'admin');
-  assert.equal((await me(await login('friend'))).role, 'editor');
+test('only the ADMIN_EMAIL account becomes the first admin, and only with a verified address', async () => {
+  const roleOf = async (sub: string, claims = {}) => (await me((await hcSignIn(sub, claims)).session)).role;
+  assert.equal(await roleOf('someone'), 'pending');
+  assert.equal(await roleOf('faker', { email: 'owner@example.com', email_verified: false }), 'pending');
+  assert.equal(await roleOf('owner'), 'admin'); // although the old password account is an admin too
+  assert.equal(await roleOf('second-claim', { email: 'owner@example.com' }), 'pending');
 });
 
-test('password sign-up stays closed once the owner exists', async () => {
-  const res = await send('POST', '/api/auth/register', undefined, { username: 'intruder', password: 'password-1' });
-  assert.equal(res.status, 403);
+test('password accounts and endpoints are gone', async () => {
+  for (const path of ['login', 'register']) {
+    assert.equal((await send('POST', `/api/auth/${path}`, undefined, { username: 'old-owner', password: 'password-1' })).status, 404);
+  }
+  const { users } = await (await send('GET', '/api/admin/users', await login())).json();
+  assert.ok(!users.some((u: { username: string }) => u.username === 'old-owner'));
+  const oldId = Number((await db.execute(`SELECT id FROM users WHERE username = 'old-owner'`)).rows[0]!.id);
+  assert.equal((await send('PATCH', `/api/admin/users/${oldId}`, await login(), { role: 'viewer' })).status, 404);
 });
 
 test('Hack Club sign-in creates a pending account and is matched by id afterwards', async () => {
@@ -109,15 +117,8 @@ test('Hack Club sign-in refuses forged or mismatched responses', async () => {
   assert.equal(wrongState.headers.get('location'), '/?auth_error=expired');
 });
 
-test('Hack Club accounts cannot be entered with a password', async () => {
-  const { username } = await me((await hcSignIn('ident!new')).session);
-  for (const password of ['', ' ', 'password-1']) {
-    assert.equal((await send('POST', '/api/auth/login', undefined, { username, password })).status, 401);
-  }
-});
-
 test('every endpoint enforces its role', async () => {
-  const admin = await login('owner');
+  const admin = await login();
   const { session } = await hcSignIn('ident!roles');
   const { id } = await me(session);
   const made = await (await send('POST', '/api/books', admin, book('Target'))).json();
@@ -139,7 +140,7 @@ test('every endpoint enforces its role', async () => {
 });
 
 test('a ban cuts off open sessions at once, blocks sign-in, and can be undone', async () => {
-  const admin = await login('owner');
+  const admin = await login();
   const { session } = await hcSignIn('ident!banme');
   const { id } = await me(session);
   await send('PATCH', `/api/admin/users/${id}`, admin, { role: 'admin' });
@@ -152,16 +153,10 @@ test('a ban cuts off open sessions at once, blocks sign-in, and can be undone', 
   assert.equal(await me(session), null, 'lifting a ban must not revive old sessions');
   assert.equal((await me((await hcSignIn('ident!banme')).session)).role, 'viewer');
 
-  const friend = await login('friend');
-  const friendId = (await me(friend)).id;
-  await send('PATCH', `/api/admin/users/${friendId}`, admin, { banned: true });
-  const res = await send('POST', '/api/auth/login', undefined, { username: 'friend', password: 'password-1' });
-  assert.equal(res.status, 403);
-  assert.equal(cookieOf(res, 'ns_session'), '');
 });
 
 test('admins cannot change themselves, and two admins demoting each other leave one', async () => {
-  const a = await login('owner');
+  const a = await login();
   const { session: b } = await hcSignIn('ident!second');
   const [aId, bId] = [(await me(a)).id, (await me(b)).id];
   assert.equal((await send('PATCH', `/api/admin/users/${aId}`, a, { role: 'viewer' })).status, 400);
@@ -174,16 +169,16 @@ test('admins cannot change themselves, and two admins demoting each other leave 
 });
 
 test('admin input is validated and writes need a JSON content type', async () => {
-  const admin = await login('owner');
+  const admin = await login();
   for (const bad of [{}, { role: 'root' }, { banned: 'yes' }, { role: 'viewer', password_hash: 'x' }]) {
-    assert.equal((await send('PATCH', '/api/admin/users/2', admin, bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await send('PATCH', '/api/admin/users/3', admin, bad)).status, 400, JSON.stringify(bad));
   }
-  const form = await app.request('http://localhost/api/admin/users/2', { method: 'PATCH', headers: { cookie: admin }, body: 'role=admin' });
+  const form = await app.request('http://localhost/api/admin/users/3', { method: 'PATCH', headers: { cookie: admin }, body: 'role=admin' });
   assert.equal(form.status, 415);
 });
 
 test('signing out ends that session on the server, and only that one', async () => {
-  const [a, b] = [await login('owner'), await login('owner')];
+  const [a, b] = [await login(), await login()];
   const token = a.split('=')[1]!;
   await send('POST', '/api/auth/logout', a);
   assert.equal(await me(a), null);
@@ -197,35 +192,38 @@ test('signing out ends that session on the server, and only that one', async () 
   assert.ok(!stored.includes(token), 'tokens are stored hashed');
 });
 
-/** Sign-in attempts as Vercel would deliver them from a given address. */
-const guess = (ip: string, username: string, password: string) =>
-  app.request('http://localhost/api/auth/login', {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: JSON.stringify({ username, password }),
-  });
 async function onVercel(run: () => Promise<void>) {
   await db.execute(`DELETE FROM login_attempts`);
   process.env.VERCEL = '1';
   try { await run(); } finally { delete process.env.VERCEL; await db.execute(`DELETE FROM login_attempts`); }
 }
 
-test('sending many guesses at once gets no more tries than one at a time', () => onVercel(async () => {
-  const wrong = Array.from({ length: 40 }, (_, i) => guess('203.0.113.1', 'owner', `wrong-${i}`));
-  const statuses = (await Promise.all([...wrong, guess('203.0.113.1', 'owner', 'password-1')])).map((r) => r.status);
-  assert.equal(statuses.filter((s) => s !== 429).length, 5);
-}));
+/** What the Android app does: a secret, its challenge, and the code the browser hands back. */
+async function appSignIn(sub: string) {
+  const verifier = randomBytes(32).toString('base64url');
+  const { res } = await hcSignIn(sub, {}, `?app=${createHash('sha256').update(verifier).digest('base64url')}`);
+  assert.equal(cookieOf(res, 'ns_session'), '', 'the browser itself is not signed in');
+  return { verifier, code: /notessearcher:\/\/signin\?code=([\w-]{43})"/.exec(await res.text())![1]! };
+}
+const redeem = (code: string, verifier: string) => send('POST', '/api/auth/app', undefined, { code, verifier });
 
-test('one address guessing cannot lock the owner out from another', () => onVercel(async () => {
-  for (let i = 0; i < 150; i++) await guess('203.0.113.1', 'owner', 'wrong');
-  for (let i = 0; i < 40; i++) await guess(`2001:db8:1:1::${i}`, 'owner', 'wrong'); // one IPv6 network
-  assert.equal((await guess('203.0.113.1', 'owner', 'password-1')).status, 429);
-  assert.equal((await guess('2001:db8:1:1:9::9', 'owner', 'password-1')).status, 429);
-  assert.equal((await guess('198.51.100.7', 'owner', 'password-1')).status, 200);
-}));
+test('the Android app signs in with a code that works once and only with its own secret', async () => {
+  const good = await appSignIn('owner');
+  const res = await redeem(good.code, good.verifier);
+  const { token, user } = await res.json();
+  assert.equal(user.role, 'admin');
+  assert.equal((await app.request('http://localhost/api/books', { headers: { authorization: `Bearer ${token}` } })).status, 200);
+  assert.equal((await redeem(good.code, good.verifier)).status, 401, 'used twice');
 
-test('oversized usernames are refused and leave nothing behind', async () => {
-  const res = await send('POST', '/api/auth/login', undefined, { username: 'x'.repeat(41), password: 'y' });
-  assert.equal(res.status, 400);
-  assert.equal(Number((await db.execute(`SELECT count(*) AS n FROM login_attempts WHERE length(key) > 120`)).rows[0]!.n), 0);
+  const stolen = await appSignIn('owner');
+  assert.equal((await redeem(stolen.code, 'guess')).status, 401, 'wrong secret');
+  assert.equal((await redeem(stolen.code, stolen.verifier)).status, 401, 'a wrong try uses the code up');
+
+  const late = await appSignIn('owner');
+  await db.execute(`UPDATE app_codes SET expires_at = 1`);
+  assert.equal((await redeem(late.code, late.verifier)).status, 401, 'expired');
+  await db.execute(`DELETE FROM login_attempts`);
+  assert.equal((await send('GET', '/api/auth/hackclub?app=%22%3E%3Cscript%3E')).headers.get('location'), '/?auth_error=failed');
 });
 
 test('forged callbacks cannot make us call Hack Club without limit', () => onVercel(async () => {
@@ -235,7 +233,7 @@ test('forged callbacks cannot make us call Hack Club without limit', () => onVer
 }));
 
 test("a new book that reuses a deleted book's id is not reported as deleted", async () => {
-  const admin = await login('owner');
+  const admin = await login();
   const add = async (t: string) => (await (await send('POST', '/api/books', admin, book(t))).json()).book.id;
   const { rev } = await (await send('GET', '/api/sync', admin)).json();
   const first = await add('Short-lived');

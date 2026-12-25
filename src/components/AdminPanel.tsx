@@ -24,7 +24,7 @@ export function AdminPanel({ myId, onNotice }: { myId: number; onNotice: (messag
 
   async function change(u: AdminUser, patch: { role?: Role; banned?: boolean }) {
     // Display names are chosen by their owner, so the question also shows something that can't be imitated.
-    const who = `${u.name} (${u.email || u.hackclubId || u.username})`;
+    const who = `${u.name} (${u.email || u.hackclubId})`;
     if (patch.role === 'admin' && !confirm(`Make ${who} an admin? They will be able to manage every user, including you.`)) return;
     if (patch.banned && !confirm(`Ban ${who}? They lose all access immediately and can't sign in again until unbanned.`)) return;
     setBusyId(u.id);
@@ -61,7 +61,7 @@ export function AdminPanel({ myId, onNotice }: { myId: number; onNotice: (messag
                 {u.id === myId && <span className="tag">You</span>}
                 {u.banned && <span className="tag danger">Banned</span>}
                 <div className="muted small">
-                  {u.provider === 'hackclub' ? `Hack Club · ${u.email || 'no email shared'} · ${u.hackclubId}` : 'Password account'}
+                  {u.email || 'no email shared'} · {u.hackclubId}
                 </div>
                 <div className="muted small">Joined {day(u.createdAt)} · last sign-in {day(u.lastLoginAt)}</div>
               </div>
